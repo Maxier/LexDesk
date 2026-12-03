@@ -1,0 +1,28 @@
+using LexDesk.Contracts.Business;
+using System.Text.Json.Nodes;
+namespace LexDesk.Repositories.Abstractions;
+
+public interface IWorkspaceRepository
+{
+    Task<WorkspaceHeader> HeaderAsync(Guid firm, CancellationToken ct);
+    Task<WorkspaceSnapshot> ReadAsync(Guid firm, CancellationToken ct);
+    Task<JsonArray> ConfigurationAuditAsync(Guid firm, CancellationToken ct);
+    Task<SubmissionPlan?> PreviewAsync(Guid firm, Func<WorkspaceSnapshot, JsonObject> apply, CancellationToken ct);
+    Task<JsonObject> ProgressAsync(Guid firm, string instance, string[] visibleRecords, CancellationToken ct);
+    Task ExecuteAsync(Guid firm, Mutation mutation, Func<WorkspaceSnapshot, JsonObject> apply, CancellationToken ct);
+    Task UploadAsync(Guid firm, Guid actor, AttachmentFile file, CancellationToken ct, StampOrigin? stamp = null);
+    Task<AttachmentFile?> DownloadAsync(Guid firm, Guid id, Guid actor, bool linked, CancellationToken ct);
+}
+
+public interface IWorkspaceCache
+{
+    Task<string?> GetAsync(string key);
+    Task SetAsync(string key, string value);
+}
+
+public interface IBusinessOutbox
+{
+    Task<Guid?> NextAsync(CancellationToken ct);
+    Task PublishedAsync(Guid id, CancellationToken ct);
+    Task DeliverAsync(Guid id, CancellationToken ct);
+}

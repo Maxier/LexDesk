@@ -1,0 +1,37 @@
+{
+  "images": [
+    {
+      "id": "sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181",
+      "tag": "postgres:15-alpine"
+    },
+    {
+      "id": "sha256:b5dee736fa6758052556cc97b5d5423177dcd8e26ce9746e6e3d58484a5a4143",
+      "tag": "redis:7.2-alpine"
+    },
+    {
+      "id": "sha256:c987060f0120cfda8d1d0d1ef7725c9c8ced6a18e3efd558ac3e10419d5437b5",
+      "tag": "rabbitmq:4-alpine"
+    },
+    {
+      "id": "sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8",
+      "tag": "nginx:1.27-alpine"
+    },
+    {
+      "id": "sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2",
+      "tag": "lexdesk/minio:20261202"
+    },
+    {
+      "id": "sha256:92e19a5a42cf8c1de41415d05e8e52d591a80dbe4c6a9c962a1ad21651768990",
+      "tag": "lexdesk/document-converter:20261202"
+    },
+    {
+      "id": "sha256:fe7aea216b1e07fd0689a9e6bcbd18f382e1e21cc62d0e9b2c1641bb0b594632",
+      "tag": "lexdesk/form-designer:20261202"
+    },
+    {
+      "id": "sha256:6b53456627cb37a1e77c40631b1e673b6274e1e9cbeb783593e8b46864178da1",
+      "tag": "lexdesk/intake-flow:20261202"
+    }
+  ],
+  "sha256": "E386D523CA8A1F67D8A1D98D18C475E10A8C3116FBD4690637BBE37BB1F91EEA"
+}

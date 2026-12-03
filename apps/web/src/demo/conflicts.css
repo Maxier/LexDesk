@@ -1,0 +1,11 @@
+.conflict-subjects, .conflict-steps header { display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; }
+.conflict-subjects { padding-bottom:12px; overflow-wrap:anywhere; }
+.conflict-subjects strong { margin-inline-start:4px; }
+.conflict-steps { list-style:none; margin:14px 0 0; padding:0; }
+.conflict-steps > li { display:grid; grid-template-columns:25px minmax(0,1fr); gap:12px; padding:12px 0; border-top:1px solid var(--lex-line,#e2e8f0); }
+.conflict-steps > li:last-child { padding-bottom:0; }
+.conflict-step-number { display:grid; place-items:center; width:25px; height:25px; border-radius:50%; background:var(--lex-selected,#edf4ff); color:var(--lex-accent,#176bce); font-size:13px; }
+.conflict-steps p, .conflict-note { margin:4px 0 0; color:var(--lex-secondary,#64748b); }
+.conflict-note, .conflict-findings div { font-size:13px; }
+.conflict-findings { padding-inline-start:20px; margin:8px 0 0; overflow-wrap:anywhere; }
+.conflict-findings div { color:var(--lex-secondary,#64748b); }

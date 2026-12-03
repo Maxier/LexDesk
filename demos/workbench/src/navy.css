@@ -1,0 +1,190 @@
+/* Navy and warm white palette for the selected premium workbench. */
+.app.material{--primary:#2c4e73;--page:#f7f7f4}
+.app.material .preview-bar{background:#e6e9ec;border-bottom-color:#dadfe5;color:#4069a2}
+.app.material .style-switch{background:#d6dbe3}
+.app.material .style-switch button{color:#607ba0}
+.app.material .style-switch button.selected{color:#284164}
+.app.material .preview-dot{background:#5f799e}
+.premium{--p-primary:#2c4e73;--p-ink:#213552;--p-muted:#7289aa;--p-border:#e4e7ea;background:#f7f7f4;color:#213552}
+.premium .p-sidebar{background:#182d45;border-right-color:#213653}
+.premium .p-brand{color:#ebedef}
+.premium .p-brand>span{color:#98a9c1;background:#233958;border:1px solid #416aa3;box-shadow:none}
+.premium .p-brand>div>span{color:#bec7d3}
+.premium .p-org{background:#1e314b;border-color:#294368;color:#d9dee5}
+.premium .p-org small{color:#8da0ba}
+.premium .p-org-icon{background:#294266;color:#8b9eb9}
+.premium .p-nav-caption{color:#6e86a8}
+.premium .p-sidebar nav>button{color:#afbccf}
+.premium .p-sidebar nav>button>svg{color:#8297b4}
+.premium .p-sidebar nav>button:hover{background:#203552;color:#dde2e8}
+.premium .p-sidebar nav>button.p-nav-active{background:#294368;color:#b8c2cf;box-shadow:inset 3px 0 #889cb7}
+.premium .p-sidebar nav>button.p-nav-active>svg{color:#95a7c0}
+.premium .p-sidebar nav b{color:#aebbce;background:#32517d}
+.premium .p-sidebar-card{background:#1f334f;border-color:#355684}
+.premium .p-security-icon{background:#294368;color:#8da0bb}
+.premium .p-sidebar-card strong{color:#bcc5d2}
+.premium .p-sidebar-card p{color:#8196b3}
+.premium .p-sidebar-card>span{color:#889cb8}
+.premium .p-sidebar-card i{background:#8a9db9}
+.premium .p-sidebar-bottom{color:#7a90af}
+.premium .p-topbar{border-bottom-color:#e5e8eb}
+.premium .p-topbar>.MuiIconButton-root,.premium .p-topbar-actions>.MuiIconButton-root{color:#748bab}
+.premium .p-top-search .MuiInputBase-root{color:#416aa3}
+.premium .p-top-search .MuiInputAdornment-root{color:#869ab7}
+.premium .p-top-search input::placeholder{color:#8b9fba}
+.premium .p-top-search kbd{color:#8fa2bc;border-color:#dfe3e9}
+.premium .p-topbar-actions>i{background:#dfe4ea}
+.premium .p-top-date,.premium .p-user small{color:#768cad}
+.premium .p-user strong{color:#375a8a}
+.premium .p-page-heading h1{color:#243a5a}
+.premium .p-page-heading>div>span{color:#8397b4}
+.premium .p-page-heading b{color:#6b84a6}
+.premium .p-scope{color:#5a7396;border-color:#d8dde4;background:#fff}
+.premium .p-card{border-color:#e0e4ea;box-shadow:0 3px 15px #2e482504}
+.premium .p-welcome{background:#e7eaed;border-color:#d7dce4}
+.premium .p-hello{color:#667fa3}
+.premium .p-welcome h2{color:#2e4b74}
+.premium .p-welcome h2>span{color:#6d86a8}
+.premium .p-welcome p{color:#657fa3}
+.premium .p-welcome p strong{color:#345583}
+.premium .p-welcome .MuiButton-root{background:#2a4469;color:#fff}
+.premium .p-welcome .MuiButton-root:hover{background:#203450}
+.premium .p-stat>p{color:#6f87a8}
+.premium .p-stat>strong{color:#274063}
+.premium .p-stat>strong small{color:#8b9fba}
+.premium .p-stat-top .MuiIconButton-root{color:#9cacc3}
+.premium .p-stat-icon.violet,.premium .p-task-file.violet{background:#ebedef;color:#657ea2}
+.premium .p-stat-icon.cyan,.premium .p-task-file.cyan{background:#edeff1;color:#778eae}
+.premium .p-stat-icon.orange,.premium .p-task-file.orange{background:#edeff1;color:#748bab}
+.premium .p-task-file.green{background:#ebedf0;color:#748bab}
+.premium .p-stat-bottom>div:first-child>span{color:#6f87a9}
+.premium .p-stat-bottom small{color:#8ea1bb}
+.premium .p-spark i{background:#8398b5}
+.premium .p-stat.cyan .p-spark i{background:#8599b6}
+.premium .p-stat.orange .p-spark i{background:#8095b3}
+.premium .p-card-head h2{color:#345584}
+.premium .p-card-head p{color:#889cb8}
+.premium .p-card-head select{color:#7289aa;border-color:#e1e5ea;background:#fff;outline-color:#8a9db9}
+.premium .p-chart-summary>strong{color:#2c486f}
+.premium .p-chart-summary>strong>span{color:#8fa2bc}
+.premium .p-growth{color:#657fa3;background:#f0f1f3}
+.premium .p-chart-summary>small{color:#96a8c0}
+.premium .p-legend,.premium .p-legend button{color:#7a91b0}
+.premium .p-legend i{background:#3f669d}
+.premium .p-legend button i{background:#8297b4}
+.premium .p-legend button i.off{background:#d7dce4}
+.premium .p-donut svg text:first-of-type{fill:#31507b}
+.premium .p-donut svg text:last-of-type{fill:#8b9fba}
+.premium .p-donut-legend button{color:#7a91b0}
+.premium .p-donut-legend strong{color:#5d769a}
+.premium .p-donut-legend strong small{color:#9eaec5}
+.premium .p-soft-icon{background:#fcfdf9;border-color:#e3e6e9;color:#8da0ba}
+.premium .p-heading-inline>span{background:#eff1f3;color:#869ab6}
+.premium .p-text-button{color:#7189aa}
+.premium .p-task-tabs{border-bottom-color:#e9ebee}
+.premium .p-task-tabs>button{color:#8297b4}
+.premium .p-task-tabs>button.active{color:#5e789c;border-color:#5e789c}
+.premium .p-task-tabs>button>span{background:#edeff1}
+.premium .p-task-table-head,.premium .p-cases th{color:#8fa2bc;background:#f8f9fa}
+.premium .p-task-row{border-bottom-color:#eceef0}
+.premium .p-task-title button,.premium .p-cases td>button:not(.MuiIconButton-root){color:#3d6398}
+.premium .p-task-title small,.premium .p-cases td>small{color:#8da0ba}
+.premium .p-task-title b{color:#7289aa;background:#eff1f3}
+.premium .p-applicant{color:#6d85a7}
+.premium .p-status.pending{color:#6680a3;background:#eeeff1}
+.premium .p-status.done{color:#6b84a6;background:#eeeff1}
+.premium .p-task-row>.MuiIconButton-root{color:#90a3bd}
+.premium .p-todo-bottom{border-top-color:#e9ebee}
+.premium .p-todo-bottom>span{color:#97a8c0}
+.premium .p-week{border-bottom-color:#eceef0}
+.premium .p-week>div{color:#92a4bd}
+.premium .p-week .today{background:#869ab7;color:#fff;box-shadow:0 3px 8px #9fb86d20}
+.premium .p-week i{background:#bec6d2}
+.premium .p-week .today i{background:#fff}
+.premium .p-event-time strong{color:#879bb7}
+.premium .p-event-time small{color:#a9b7cb}
+.premium .p-event-line{background:#b6c0cd}
+.premium .p-event.cyan .p-event-line{background:#c6cdd8}
+.premium .p-event-body>span{color:#8498b5;background:#f2f3f4}
+.premium .p-event.cyan .p-event-body>span{color:#93a5be;background:#f3f4f5}
+.premium .p-event h3{color:#8095b3}
+.premium .p-event p{color:#a5b4c9}
+.premium .p-event-body>small{color:#adbace}
+.premium .p-schedule>.MuiButton-root{border-top-color:#edeff1;color:#a0b0c6}
+.premium .p-shortcuts{border-color:#e4e7ea}
+.premium .p-shortcuts>span{color:#93a5be}
+.premium .p-shortcuts .MuiButton-root{border-left-color:#e9ebed;color:#8ea1bb}
+.premium .p-shortcuts .MuiButton-startIcon{color:#a7b6ca}
+.premium .p-cases table{color:#99aac2}
+.premium .p-cases td{border-bottom-color:#eeeff1}
+.premium .p-cases td .MuiIconButton-root{color:#aebccf}
+.premium .p-archive-num>strong{color:#8498b5}
+.premium .p-archive-num>div{color:#92a4be}
+.premium .p-archive-num small{color:#acbacd}
+.premium .p-progress{background:#edeff1}
+.premium .p-progress>i{background:#9eaec5}
+.premium .p-archive-info span{color:#a9b7cb}
+.premium .p-archive-info i{background:#95a7c0}
+.premium .p-archive-info span:last-child i{background:#d7dce4}
+.premium .p-archive-tip{color:#b5bfcc;background:#fbfdf7}
+.premium .p-archive-tip button,.premium .p-archive>.MuiButton-root{color:#b3bdcc}
+.premium .p-footer{color:#acbacd}
+/* Neutral text keeps the green and gold accents deliberate. */
+.premium .p-card-head h2{color:#2b476d}
+.premium .p-card-head p,.premium .p-stat>p{color:#738aab}
+.premium .p-stat>strong,.premium .p-chart-summary>strong{color:#223856}
+.premium .p-task-title button,.premium .p-cases td>button:not(.MuiIconButton-root),.premium .p-event h3{color:#355684}
+.premium .p-task-title small,.premium .p-cases td>small,.premium .p-event p,.premium .p-event-body>small{color:#7f94b2}
+.premium .p-applicant,.premium .p-cases table{color:#647ea2}
+.premium .p-task-table-head,.premium .p-cases th{color:#889cb7}
+.premium .p-task-tabs>button,.premium .p-text-button{color:#7990af}
+.premium .p-task-tabs>button.active{color:#345481;border-color:#6f87a9}
+.premium .p-week>div{color:#8a9db9}
+.premium .p-week .today{background:#2a456a;color:#ccd3dd}
+.premium .p-event-time strong,.premium .p-event-time small{color:#889cb7}
+.premium .p-event-body>span{color:#738aab;background:#edeff1}
+.premium .p-archive-num>strong{color:#5d769a}
+.premium .p-archive-num>div,.premium .p-archive-info span{color:#778dad}
+.premium .p-archive-num small{color:#94a5bf}
+.premium .p-progress>i{background:#778eae}
+.premium .p-archive-tip{color:#889cb8;background:#f7f8f9}
+.premium .p-archive-tip button,.premium .p-archive>.MuiButton-root{color:#869ab6}
+.premium .p-shortcuts>span,.premium .p-shortcuts .MuiButton-root,.premium .p-schedule>.MuiButton-root{color:#7a91b0}
+.premium .p-shortcuts .MuiButton-startIcon{color:#99aac2}
+.premium .p-footer{color:#9aabc3}
+.premium .p-donut-legend button,.premium .p-legend,.premium .p-legend button{color:#7b91b0}
+.premium .p-donut-legend strong{color:#597295}
+.premium .p-donut svg text:first-of-type{fill:#314f7a}
+.premium .p-donut svg text:last-of-type{fill:#8a9eb9}
+.premium .p-sidebar-card strong{color:#c7cfd9}
+.premium .p-chart-summary>small,.premium .p-stat-bottom small{color:#8fa2bc}
+.premium .p-empty{color:#889cb7}
+/* Restrained law-firm presentation. */
+.premium{background:#f7f7f4}
+.premium .p-card,.premium .p-welcome{border-radius:6px;box-shadow:none;border-color:#dce1e8}
+.premium .p-welcome{background:#213a57;border-color:#213a57;border-left:3px solid #7b91b0;position:relative}
+.premium .p-welcome:after{content:'LEXDESK';position:absolute;right:19px;bottom:17px;font-family:Georgia,serif;font-size:12px;letter-spacing:4px;color:#a8b6cb;opacity:.38}
+.premium .p-legal-art,.premium .p-welcome h2>span,.premium .p-spark{display:none}
+.premium .p-hello{color:#9aabc3;letter-spacing:1px}
+.premium .p-welcome h2{color:#e9ebee;font-weight:500}
+.premium .p-welcome p{color:#a8b7cb}
+.premium .p-welcome p strong{color:#a8b7cb}
+.premium .p-welcome .MuiButton-root{background:#7c92b1;color:#1c2d45;border-radius:3px}
+.premium .p-welcome .MuiButton-root:hover{background:#90a3bd}
+.premium .p-stat-icon,.premium .p-task-file{border-radius:5px}
+.premium .p-stat-icon.violet,.premium .p-stat-icon.cyan,.premium .p-stat-icon.orange{color:#4068a1;background:#edeff1}
+.premium .p-task-file.violet,.premium .p-task-file.cyan,.premium .p-task-file.orange,.premium .p-task-file.green{color:#7289aa;background:#f0f1f3}
+.premium .p-task-title button,.premium .p-cases td>button:not(.MuiIconButton-root),.premium .p-event h3{color:#2c476d}
+.premium .p-card-head h2{color:#243b5b}
+.premium .p-card-head p,.premium .p-stat>p{color:#657ea2}
+.premium .p-task-title small,.premium .p-cases td>small,.premium .p-event p,.premium .p-event-body>small{color:#768dad}
+.premium .p-org,.premium .p-sidebar nav>button,.premium .p-sidebar-card,.premium .p-shortcuts{border-radius:5px}
+.premium .p-brand>span{border-radius:5px}
+.premium .p-security-icon{transform:none;border-radius:5px}
+.premium .p-status{border-radius:3px}
+.premium .p-page-heading h1{color:#203451;font-weight:500}
+.premium .p-progress,.premium .p-progress>i{border-radius:2px}
+.premium .p-week .today{border-radius:4px;box-shadow:none}
+.premium .p-scope{border-radius:4px;color:#4069a2}
+.premium .p-soft-icon{border-radius:4px}
+.premium .p-donut-legend button,.premium .p-legend,.premium .p-legend button{color:#637da1}

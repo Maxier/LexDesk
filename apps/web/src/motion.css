@@ -1,0 +1,51 @@
+.workspace-view { display: contents; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes lex-page-in {
+    from { opacity: .48; translate: 0 8px; }
+    to { opacity: 1; translate: 0 0; }
+  }
+  @keyframes lex-panel-in {
+    from { opacity: .55; translate: 5px 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+  @keyframes lex-select-in {
+    from { scale: .86; }
+    65% { scale: 1.06; }
+    to { scale: 1; }
+  }
+  @keyframes lex-bar-in {
+    from { scale: 1 0; }
+    to { scale: 1 1; }
+  }
+
+  .workspace-view > :not(style, script) {
+    animation: lex-page-in 260ms cubic-bezier(.16,.72,.24,1);
+  }
+  .ant-tabs [role="tabpanel"][aria-hidden="false"],
+  .work-list, .project-task-views > :not(.task-view-controls), .schedule-calendar {
+    animation: lex-panel-in 210ms cubic-bezier(.2,.72,.28,1);
+  }
+  .chart-bars .bar-group i {
+    transform-origin: center bottom;
+    animation: lex-bar-in 350ms cubic-bezier(.2,.75,.25,1);
+  }
+  :is(.lex-workbench, .shell) .ant-menu-item-selected .ant-menu-item-icon {
+    animation: lex-select-in 230ms ease-out;
+  }
+
+  /* Native drawer and popup motion owns their placement. Press only the control. */
+  :is(.ant-btn, .ant-tabs-tab, .ant-menu-item, .ant-menu-submenu-title,
+      .ant-dropdown-menu-item, .work-list > button, .record-link, .task-title, .workspace-account button,
+      .ant-pagination-item, .ant-segmented-item, .ant-anchor-link-title) {
+    transition: scale 160ms ease-out, background-color 160ms, border-color 160ms, color 160ms, box-shadow 160ms;
+  }
+  :is(.ant-btn, .ant-tabs-tab, .ant-menu-item, .ant-menu-submenu-title,
+      .ant-dropdown-menu-item, .work-list > button, .record-link, .task-title, .workspace-account button,
+      .ant-pagination-item, .ant-segmented-item, .ant-anchor-link-title):active:not(
+      :disabled, [aria-disabled="true"], .ant-btn-loading, .ant-btn-disabled, [class*="-item-disabled"],
+      .ant-tabs-tab-disabled, .ant-menu-submenu-disabled *, [aria-disabled="true"] *) {
+    scale: .97;
+    transition-duration: 65ms;
+  }
+}

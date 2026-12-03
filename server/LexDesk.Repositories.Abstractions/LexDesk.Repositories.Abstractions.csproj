@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../LexDesk.Contracts/LexDesk.Contracts.csproj" />
+  </ItemGroup>
+</Project>

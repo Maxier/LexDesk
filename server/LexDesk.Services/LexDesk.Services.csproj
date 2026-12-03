@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Jint" Version="4.18.0" />
+    <PackageReference Include="ClosedXML" Version="0.105.1" />
+    <EmbeddedResource Include="Business/domain.js" />
+    <ProjectReference Include="../LexDesk.Services.Abstractions/LexDesk.Services.Abstractions.csproj" />
+    <ProjectReference Include="../LexDesk.Repositories.Abstractions/LexDesk.Repositories.Abstractions.csproj" />
+    <ProjectReference Include="../LexDesk.Contracts/LexDesk.Contracts.csproj" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <BusinessDomainSource Include="../../apps/web/src/domain/*.ts;../../scripts/build-domain.mjs" />
+  </ItemGroup>
+  <Target Name="BuildBusinessRules" BeforeTargets="PrepareResources"
+          Inputs="@(BusinessDomainSource)" Outputs="Business/domain.js"
+          Condition="Exists('../../apps/web/node_modules/esbuild/lib/main.js')">
+    <Exec Command="node &quot;$(MSBuildProjectDirectory)/../../scripts/build-domain.mjs&quot;" />
+  </Target>
+</Project>

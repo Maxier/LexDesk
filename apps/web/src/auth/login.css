@@ -1,0 +1,202 @@
+.login-loading {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  background: var(--lex-surface, #fff);
+}
+
+.lex-login {
+  --sheet: var(--lex-surface);
+  --autofill: #f2f5f8;
+  --ink: var(--lex-text);
+  --caption: var(--lex-secondary);
+  --edge: #a7afb6;
+  --line-hover: #747f88;
+  --focus: #426791;
+  --selection: #daebfc;
+  --primary: #313b56;
+  --primary-hover: #222a31;
+  --on-primary: #fff;
+  --error: #a73035;
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+  padding: max(72px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(88px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  color: var(--ink);
+  background: var(--glass-wallpaper);
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+:root[data-theme="dark"] .lex-login {
+  --autofill: #333e48;
+  --edge: #79838b;
+  --line-hover: #a1adb6;
+  --focus: #adcef1;
+  --selection: #425671;
+  --primary: #dce2e7;
+  --primary-hover: #f5f7f9;
+  --on-primary: #21282e;
+  --error: #ffaeb2;
+  color-scheme: dark;
+}
+.lex-login ::selection { color: var(--ink); background: var(--selection); }
+.lex-login-skip {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  padding: 10px 14px;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+.lex-login-skip:focus-visible {
+  z-index: 1;
+  clip-path: none;
+  pointer-events: auto;
+  background: var(--sheet);
+  color: var(--ink);
+}
+.lex-login-appearance {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(20px, env(safe-area-inset-right));
+}
+.lex-login-appearance .ant-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--glass-pane);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-lighting);
+  color: var(--caption);
+  font-size: 18px;
+}
+.lex-login-appearance .ant-btn:not(:disabled):hover {
+  background: var(--sheet);
+  color: var(--ink);
+}
+.lex-login-content {
+  box-sizing: border-box;
+  width: min(100%, 472px);
+  min-width: 0;
+  padding: 44px 46px 32px;
+  border-radius: 22px;
+}
+.lex-login-title { margin-bottom: 32px; text-align: center; }
+.lex-login-title h1 {
+  margin: 0;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 1.875rem;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.lex-login-title strong { font-weight: 600; letter-spacing: -.025em; }
+.lex-login-content .ant-alert { margin-bottom: 20px; }
+.lex-login-content .ant-form-item { margin-bottom: 18px; }
+.lex-login-content .ant-form-item .ant-form-item-label { padding-bottom: 7px; text-align: start; }
+.lex-login-content .ant-form-item-label > label {
+  height: auto;
+  color: var(--ink);
+  font-size: .9375rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+/* The username input and the password wrapper each own one field border. */
+.lex-login-content :is(input.ant-input-outlined, .ant-input-affix-wrapper) {
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: var(--ink);
+  outline: none;
+  box-shadow: none;
+  font-size: 1rem;
+}
+.lex-login-content :is(input.ant-input-outlined, .ant-input-affix-wrapper):hover { border-color: var(--line-hover); }
+.lex-login-content .ant-input-affix-wrapper input.ant-input {
+  min-width: 0;
+  height: 40px;
+  align-self: center;
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: inherit;
+}
+.lex-login-content .ant-input-affix-wrapper { padding-inline-end: 2px; }
+.lex-login-content input { caret-color: var(--focus); }
+.lex-login-content :is(input.ant-input-outlined:focus, .ant-input-affix-wrapper:has(input:focus)) {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.lex-login-content .ant-input-affix-wrapper:has(input:autofill) {
+  background: var(--autofill);
+}
+.lex-login-content input.ant-input:autofill {
+  -webkit-text-fill-color: var(--ink);
+  /* Ant resets the nested password input's shadow on focus. Keep its fill continuous. */
+  box-shadow: inset 0 0 0 100px var(--autofill) !important;
+}
+.lex-login-content .ant-input-password-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--caption);
+}
+.lex-login-content .ant-form-item-has-error :is(input.ant-input-outlined, .ant-input-affix-wrapper) {
+  border-color: var(--error);
+  outline-color: var(--error);
+}
+.lex-login-content .ant-form-item-explain-error { color: var(--error); font-size: .8125rem; }
+.lex-login-content .lex-login-submit {
+  height: 46px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: none;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.lex-login-content .lex-login-submit:not(:disabled):is(:hover, :active) {
+  background: var(--primary-hover);
+  color: var(--on-primary);
+}
+.lex-login :is(.ant-btn, .ant-input-password-icon, .lex-login-skip):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.lex-login-help {
+  margin: 20px 0 0;
+  text-align: center;
+  color: var(--caption);
+  font-size: .8125rem;
+  line-height: 1.7;
+}
+@media (max-width: 540px) {
+  .lex-login { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+  .lex-login-content { max-width: 390px; padding: 32px clamp(18px, 6vw, 30px) 24px; }
+  .lex-login-title h1 { font-size: 1.75rem; }
+  .lex-login-appearance { right: max(12px, env(safe-area-inset-right)); }
+}
+@media (max-height: 540px) {
+  .lex-login { padding-block: 60px 24px; }
+  .lex-login-content { padding-block: 20px; }
+  .lex-login-title { margin-bottom: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lex-login *, .lex-login *::before, .lex-login *::after { transition-duration: 0s !important; }
+}

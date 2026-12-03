@@ -1,0 +1,129 @@
+.premium{color:#3c4059}
+.premium .p-brand{color:#333850}
+.premium .p-org{color:#656b81}
+.premium .p-org small{color:#9299ac}
+.premium .p-nav-caption{color:#a3aabd}
+.premium .p-sidebar nav>button{color:#747c94}
+.premium .p-sidebar nav>button>svg{color:#929bb2}
+.premium .p-sidebar nav>button.p-nav-active{color:#7763e7;background:#eeeaff}
+.premium .p-sidebar nav>button.p-nav-active>svg{color:#8774e9}
+.premium .p-top-search .MuiInputBase-root{color:#758099}
+.premium .p-top-search input::placeholder{color:#9da6ba}
+.premium .p-topbar-actions>.MuiIconButton-root{color:#8c96ad}
+.premium .p-user strong{color:#5f687e}
+.premium .p-user small,.premium .p-top-date{color:#9aa3b8}
+.premium .p-page-heading h1{color:#424a63}
+.premium .p-page-heading>div>span{color:#a0aabd}
+.premium .p-page-heading b{color:#8d97ad}
+.premium .p-welcome{background:#eeeaff}
+.premium .p-hello{color:#9a8cbd}
+.premium .p-welcome h2{color:#7864b8}
+.premium .p-welcome p{color:#9585b3}
+.premium .p-welcome p strong{color:#8068b3}
+.premium .p-welcome .MuiButton-root{background:#8773d2}
+.premium .p-stat>p{color:#929aaf}
+.premium .p-stat>strong{color:#434c68}
+.premium .p-stat>strong small{color:#a6b0c4}
+.premium .p-stat-bottom>div:first-child>span{color:#75a990}
+.premium .p-stat-bottom small{color:#a5afc3}
+.premium .p-card-head h2{color:#525c78}
+.premium .p-card-head p{color:#a0abc0}
+.premium .p-card-head select{color:#8894ad}
+.premium .p-chart-summary>strong{color:#424e6c}
+.premium .p-chart-summary>strong>span{color:#9ca9c3}
+.premium .p-growth{color:#79ac94;background:#eff8f1}
+.premium .p-chart-summary>small,.premium .p-legend,.premium .p-legend button{color:#9eacc4}
+.premium .p-donut svg text:first-of-type{fill:#4f5e7b}
+.premium .p-donut svg text:last-of-type{fill:#a0b0ca}
+.premium .p-donut-legend button{color:#8d9fba}
+.premium .p-donut-legend strong{color:#697f9f}
+.premium .p-donut-legend strong small{color:#afc1d8}
+.premium .p-text-button{color:#8fa4c6}
+.premium .p-heading-inline>span{color:#97accb;background:#f0f5fb}
+.premium .p-task-tabs>button{color:#99acc8}
+.premium .p-task-tabs>button.active{color:#8978d0;border-color:#8978d0}
+.premium .p-task-table-head,.premium .p-cases th{color:#a7b7d0;background:#fafbfe}
+.premium .p-task-title button{color:#7187aa;font-size:12px}
+.premium .p-task-title small{color:#acbed8;font-size:9px}
+.premium .p-applicant{color:#8da6c8;font-size:10px}
+.premium .p-task-row>.MuiIconButton-root{color:#a4bbd9}
+.premium .p-status.pending{color:#bd9d6a;background:#fcf5e8}
+.premium .p-status.done{color:#89ac91;background:#edf7ef}
+.premium .p-todo-bottom>span{color:#abc0dc}
+.premium .p-soft-icon{color:#a3b9d7}
+.premium .p-week>div{color:#9db5d2}
+.premium .p-week .today{color:white;background:#a38bd9}
+.premium .p-event-time strong{color:#8fa9ca}
+.premium .p-event-time small{color:#b4cae4}
+.premium .p-event-line{background:#d1bfed}
+.premium .p-event h3{color:#7e9bbf;font-size:11px}
+.premium .p-event p{color:#a2bbda;font-size:9px}
+.premium .p-event-body>small{color:#abc5e4;font-size:9px}
+.premium .p-event-body>span{color:#a08bc0}
+.premium .p-schedule>.MuiButton-root{color:#8eabd1}
+.premium .p-shortcuts>span{color:#91afd3}
+.premium .p-shortcuts .MuiButton-root{color:#8caacf}
+.premium .p-shortcuts .MuiButton-startIcon{color:#a2bfdf}
+.premium .p-cases table{color:#8daed2}
+.premium .p-cases td>button:not(.MuiIconButton-root){color:#7d9fc8;font-size:11px}
+.premium .p-cases td>small{color:#a9c4e3;font-size:9px}
+.premium .p-cases td .MuiIconButton-root{color:#abc9e8}
+.premium .p-archive-num>strong{color:#a18acc}
+.premium .p-archive-num>div{color:#a3a1ba}
+.premium .p-archive-num small{color:#b9b6cb}
+.premium .p-archive-info span{color:#b0a9c3}
+.premium .p-archive-tip{color:#ada3c4;background:#faf7ff}
+.premium .p-archive-tip button,.premium .p-archive>.MuiButton-root{color:#ab9ac6}
+.premium .p-footer{color:#aab6cb}
+/* Body text stays neutral; accent colors belong to icons and status indicators. */
+.premium .p-task-title button,.premium .p-cases td>button:not(.MuiIconButton-root),.premium .p-event h3{color:#596780}
+.premium .p-applicant,.premium .p-cases table{color:#7b879b}
+.premium .p-task-title small,.premium .p-event p,.premium .p-event-body>small,.premium .p-cases td>small{color:#9ca8bb}
+.premium .p-task-table-head,.premium .p-cases th{color:#929fb5}
+.premium .p-task-tabs>button{color:#929fb6}
+.premium .p-text-button{color:#899bb9}
+.premium .p-week>div{color:#99a9c0}
+.premium .p-week .today{color:#fff}
+.premium .p-archive-num>strong{color:#9b87c5}
+.premium .p-chart-summary>small,.premium .p-legend,.premium .p-legend button,.premium .p-donut-legend button{color:#91a0b7}
+@media(max-width:760px){.premium .p-task-title button{font-size:11px}.premium .p-task-title small{font-size:8px}.premium .p-event h3{font-size:12px}.premium .p-event p,.premium .p-event-body>small{font-size:10px}}
+@media(min-width:761px){
+ .premium .p-sidebar nav>button{font-size:13px}
+ .premium .p-nav-caption{font-size:11px}
+ .premium .p-card-head h2{font-size:16px;color:#47516c}
+ .premium .p-card-head p{font-size:11px;color:#929bb0}
+ .premium .p-card-head select{font-size:11px}
+ .premium .p-stat>p{font-size:12px;color:#818b9f}
+ .premium .p-stat>strong{font-size:29px}
+ .premium .p-stat-bottom small{font-size:10px}
+ .premium .p-stat-bottom>div:first-child>span{font-size:10px}
+ .premium .p-task-row{min-height:76px}
+ .premium .p-task-title button{font-size:13px;color:#56617b}
+ .premium .p-task-title small{font-size:10px;color:#929eb4}
+ .premium .p-applicant{font-size:11px;color:#7f8ca3}
+ .premium .p-task-tabs>button{font-size:12px}
+ .premium .p-task-table-head{font-size:10px}
+ .premium .p-status{font-size:10px;height:24px}
+ .premium .p-heading-inline>span,.premium .p-text-button{font-size:10px}
+ .premium .p-donut-legend button{font-size:12px;color:#8896af}
+ .premium .p-donut-legend strong{font-size:13px}
+ .premium .p-event h3{font-size:12px;color:#68768e}
+ .premium .p-event p,.premium .p-event-body>small{font-size:10px;color:#95a2b8}
+ .premium .p-event-time strong{font-size:12px}
+ .premium .p-event-time small{font-size:10px}
+ .premium .p-event-body>span{font-size:10px}
+ .premium .p-week span{font-size:10px}
+ .premium .p-week strong{font-size:12px}
+ .premium .p-legend,.premium .p-legend button{font-size:10px}
+ .premium .p-shortcuts .MuiButton-root{font-size:11px}
+ .premium .p-cases td{font-size:11px}
+ .premium .p-cases td>button:not(.MuiIconButton-root){font-size:12px;color:#63728d}
+ .premium .p-cases td>small{font-size:10px;color:#98a5ba}
+ .premium .p-cases th{font-size:11px}
+ .premium .p-archive-num>div{font-size:12px;color:#8f8ba4}
+ .premium .p-archive-num small{font-size:10px}
+ .premium .p-archive-info span,.premium .p-archive-tip{font-size:10px}
+ .premium .p-archive>.MuiButton-root,.premium .p-schedule>.MuiButton-root{font-size:11px}
+ .premium .p-footer{font-size:9px}
+}
+@media(min-width:1300px){.premium .p-welcome h2{font-size:23px}.premium .p-welcome p{font-size:12px}.premium .p-hello{font-size:11px}.premium .p-legal-art{width:160px;right:-5px}.premium .p-welcome .MuiButton-root{font-size:11px}}

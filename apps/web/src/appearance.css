@@ -1,0 +1,202 @@
+/* Shared with the Vue designer in its sandboxed frame. */
+:root {
+  color-scheme: light;
+  --lex-bg: #e6ebf4;
+  --lex-surface: #fcfdff;
+  --lex-raised: #e3e9f4;
+  --lex-line: #cbd3e0;
+  --lex-text: #1d2432;
+  --lex-secondary: #47546b;
+  --lex-accent: #1c609c;
+  --lex-selected: #dcefff;
+  --lex-nav-active: #cde9fc;
+  --lex-nav-on-active: #194e7a;
+  --glass-rim: rgb(255 255 255 / 67%);
+  --glass-edge: rgb(255 255 255 / 54%);
+  --glass-glint: rgb(255 255 255 / 30%);
+  --glass-shade: rgb(24 64 99 / 12%);
+  --glass-reflection: rgb(255 255 255 / 20%);
+  --glass-solid: #e9eef7;
+  --glass-pane: var(--glass-solid);
+  --glass-well: var(--lex-raised);
+  --glass-panel: var(--lex-surface);
+  --glass-sheet: var(--lex-surface);
+  --glass-overlay: var(--lex-surface);
+  --glass-sheen: none;
+  --glass-frost: none;
+  --glass-lens: none;
+  --glass-diffuse: none;
+  --glass-radius: 24px;
+  --glass-inner-radius: 17px;
+  --glass-control-radius: 12px;
+  --glass-lighting: 0 2px 5px -3px var(--glass-shade);
+  --glass-bevel: inset 0 1px var(--glass-glint), 0 3px 8px -5px var(--glass-shade);
+  /* Light pools sit behind the whole workspace; each surface samples the same backdrop. */
+  --glass-wallpaper:
+    radial-gradient(ellipse 91% 110% at 0% -16%, #f2faff 4%, rgb(231 246 255 / 73%) 52%, transparent 86%),
+    radial-gradient(ellipse 72% 70% at 98% 0%, rgb(183 230 255 / 88%), transparent 86%),
+    linear-gradient(143deg, #dcf3ff 4%, #b3dfff 38%, #83c3ff 70%, #418ee9 100%) var(--lex-bg);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --lex-bg: #182131;
+  --lex-surface: #222b3a;
+  --lex-raised: #2a3648;
+  --lex-line: #414e62;
+  --lex-text: #edf2fc;
+  --lex-secondary: #bfccde;
+  --lex-accent: #9fd1ff;
+  --lex-selected: #34445f;
+  --lex-nav-active: #224b70;
+  --lex-nav-on-active: #e1f3ff;
+  --glass-wallpaper:
+    radial-gradient(ellipse 91% 110% at 0% -16%, #111f30 4%, rgb(22 44 68 / 75%) 52%, transparent 86%),
+    radial-gradient(ellipse 72% 70% at 98% 0%, rgb(51 98 145 / 64%), transparent 86%),
+    linear-gradient(143deg, #162b41 4%, #183858 38%, #1d4b75 70%, #215c97 100%) var(--lex-bg);
+  --glass-rim: rgb(194 226 255 / 24%);
+  --glass-edge: rgb(174 212 244 / 18%);
+  --glass-glint: rgb(211 235 255 / 12%);
+  --glass-reflection: rgb(187 222 255 / 8%);
+  --glass-shade: rgb(0 5 17 / 24%);
+  --glass-solid: #253141;
+}
+:root[data-material="mist"] {
+  --lex-bg: #d8e3ea;
+  --lex-surface: #eaf0f4;
+  --lex-raised: #d4e1ea;
+  --lex-line: #bdccd7;
+  --glass-solid: #dfe8ee;
+  --glass-wallpaper:
+    radial-gradient(ellipse 103% 136% at 6% -62%, transparent 65%, rgb(149 190 213 / 22%) 74%, rgb(126 172 199 / 31%) 78%, rgb(233 241 246 / 44%) 81%, transparent 86%),
+    radial-gradient(ellipse 83% 109% at 111% 136%, rgb(111 166 201 / 32%) 12%, rgb(152 192 215 / 28%) 49%, rgb(224 236 243 / 36%) 63%, transparent 71%),
+    linear-gradient(118deg, #e4eaee 6%, var(--lex-bg) 47%, #c5d9e6 100%);
+  --glass-rim: rgb(249 252 255 / 48%);
+  --glass-edge: rgb(129 161 186 / 19%);
+  --glass-glint: rgb(249 252 255 / 44%);
+  --glass-reflection: rgb(242 248 252 / 17%);
+  --glass-shade: rgb(50 87 120 / 13%);
+  --glass-lighting: inset 0 1px var(--glass-glint), 0 4px 12px -8px var(--glass-shade);
+}
+:root[data-material="cockpit"] {
+  --lex-bg: #dce1ef;
+  --lex-raised: #dbe1f0;
+  --lex-line: #c4cddd;
+  --lex-text: #111a2e;
+  --lex-secondary: #46536c;
+  --lex-accent: #2454eb;
+  --lex-selected: #e0e7ff;
+  --lex-nav-active: #2454eb;
+  --lex-nav-on-active: #fff;
+  --glass-solid: #edf0f8;
+  --glass-radius: 22px;
+  --glass-rim: rgb(255 255 255 / 90%);
+  --glass-edge: rgb(255 255 255 / 75%);
+  --glass-glint: rgb(255 255 255 / 83%);
+  --glass-reflection: rgb(255 255 255 / 21%);
+  --glass-shade: rgb(46 58 94 / 17%);
+  --glass-lighting: inset 0 1px var(--glass-glint), 0 6px 16px -10px var(--glass-shade);
+  --glass-bevel: inset 0 1px var(--glass-glint), 0 3px 10px -6px var(--glass-shade);
+  --glass-wallpaper:
+    radial-gradient(ellipse 67% 79% at 1% 0%, rgb(139 185 248 / 62%), transparent 75%),
+    radial-gradient(ellipse 55% 85% at 94% 60%, rgb(155 220 224 / 56%), transparent 79%),
+    radial-gradient(ellipse 44% 75% at 55% -14%, rgb(188 172 241 / 57%), transparent 90%),
+    linear-gradient(118deg, #e3e9f5, #e4deef 48%, #d6e5f2);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-pane: color-mix(in srgb, var(--lex-surface) 36%, transparent);
+    --glass-well: color-mix(in srgb, var(--lex-raised) 32%, transparent);
+    --glass-panel: color-mix(in srgb, var(--lex-surface) 57%, transparent);
+    --glass-sheet: color-mix(in srgb, var(--lex-surface) 83%, transparent);
+    --glass-overlay: color-mix(in srgb, var(--lex-surface) 90%, transparent);
+    --glass-sheen: radial-gradient(ellipse 75% 120% at var(--shine-x, 0%) var(--shine-y, 0%), var(--glass-reflection), transparent 69%),
+      linear-gradient(143deg, transparent 36%, color-mix(in srgb, var(--glass-reflection) 48%, transparent) 100%);
+    --glass-frost: blur(10px);
+    --glass-lens: url("#lex-glass-lens") blur(4px);
+    --glass-diffuse: blur(7px);
+  }
+  :root[data-material="mist"] {
+    --glass-pane: rgb(223 234 241 / 42%);
+    --glass-panel: color-mix(in srgb, var(--lex-surface) 60%, transparent);
+    --glass-well: color-mix(in srgb, var(--lex-raised) 50%, transparent);
+  }
+  :root[data-material="cockpit"] {
+    --glass-pane: rgb(246 248 255 / 54%);
+    --glass-panel: rgb(248 250 255 / 64%);
+    --glass-sheet: rgb(253 254 255 / 81%);
+    --glass-overlay: rgb(250 252 255 / 93%);
+    --glass-well: rgb(213 222 241 / 48%);
+    --glass-frost: blur(36px) saturate(112%);
+    --glass-diffuse: blur(18px);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active), print {
+  :root, :root[data-theme] {
+    --glass-pane: var(--glass-solid);
+    --glass-well: var(--lex-raised);
+    --glass-panel: var(--lex-surface);
+    --glass-sheet: var(--lex-surface);
+    --glass-overlay: var(--lex-surface);
+    --glass-sheen: none;
+    --glass-wallpaper: var(--lex-bg);
+    --glass-frost: none;
+    --glass-lens: none;
+    --glass-diffuse: none;
+    --glass-lighting: none;
+    --glass-bevel: none;
+    --glass-rim: var(--lex-line);
+    --glass-edge: var(--lex-line);
+  }
+}
+
+/* This sheet also runs inside the form designer and form preview frames. */
+@media screen and (forced-colors: none) {
+  :root {
+    --lex-scroll-thumb: color-mix(in srgb, var(--lex-secondary) 62%, transparent);
+    --lex-scroll-hover: color-mix(in srgb, var(--lex-secondary) 84%, transparent);
+    --lex-scroll-active: var(--lex-accent);
+  }
+  @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+    :root { --lex-scroll-thumb: var(--lex-secondary); --lex-scroll-hover: var(--lex-text); }
+  }
+
+  @supports selector(::-webkit-scrollbar) {
+    /* Ant's native scrollbar-color and width would mask the thumb styles in Chromium. */
+    :root[data-theme] :is(.ant-pro-sider-scroll, .ant-table) {
+      scrollbar-color: auto;
+      scrollbar-width: auto;
+    }
+    *, :root[data-theme] .ant-pro-sider-scroll {
+      &::-webkit-scrollbar { width: 11px; height: 11px; }
+      &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+      &::-webkit-scrollbar-track:vertical { margin-block: 4px; }
+      &::-webkit-scrollbar-track:horizontal { margin-inline: 4px; }
+      &::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+      &::-webkit-scrollbar-thumb {
+        border: 3px solid transparent;
+        border-radius: 999px;
+        background: var(--lex-scroll-thumb) padding-box;
+      }
+      &::-webkit-scrollbar-thumb:hover { background-color: var(--lex-scroll-hover); }
+      &::-webkit-scrollbar-thumb:active { background-color: var(--lex-scroll-active); }
+    }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    :where(*) { scrollbar-width: thin; }
+    :root, :root[data-theme] :is(.ant-pro-sider-scroll, .ant-table) {
+      scrollbar-color: var(--lex-scroll-thumb) transparent;
+    }
+  }
+
+  /* Virtual lists set the thumb background inline. Keep their drag geometry intact. */
+  [class*="-scrollbar-thumb"], .ant-table-sticky-scroll-bar {
+    --scroll-fill: var(--lex-scroll-thumb);
+    box-sizing: border-box;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: var(--scroll-fill) padding-box !important;
+    &:hover { --scroll-fill: var(--lex-scroll-hover); }
+    &:active, &[class*="-thumb-moving"], &.ant-table-sticky-scroll-bar-active { --scroll-fill: var(--lex-scroll-active); }
+  }
+  :root .ant-table-wrapper .ant-table-sticky-scroll { background: transparent; border-top: 0; }
+}

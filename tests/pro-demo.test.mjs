@@ -1,0 +1,493 @@
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js'
+const vite = await createServer({
+  root: fileURLToPath(new URL('../apps/web/', import.meta.url)),
+  configFile: false,
+  server: { middlewareMode: true, watch: null },
+  logLevel: 'error',
+})
+after(() => vite.close())
+const { seed, day } = await vite.ssrLoadModule('/src/demo/seed.ts')
+const {
+  get,
+  of,
+  save,
+  access,
+  canSee,
+  candidates,
+  projected,
+  workflowAction,
+  remove,
+  caseMoney,
+  issues,
+} = await vite.ssrLoadModule('/src/demo/model.ts')
+const { groups } = await vite.ssrLoadModule('/src/demo/catalog.ts')
+const { recordConflictCheck, view } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+const { readReview } = await vite.ssrLoadModule('/src/domain/conflictReview.ts')
+const { query } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+
+test('P1 工作日志汇总使用业务日期，排除同日请假并跨越列表分页', () => {
+  const s=seed(), p=get(s,'p1'), date='2050-01-01'
+  const row={caseId:'',team:'t1',owner:p.id,date:'2051-01-01',kind:'office',history:[],status:'已记录'}
+  for (let i=0;i<12;i++) s.rows.push({...row,id:'work-'+i,title:'日志'+i,data:{day:date,type:'工作日志',content:'核对案卷'}})
+  s.rows.push({...row,id:'leave-qa',title:'当日事假',data:{day:date,type:'请假',content:'事假'}})
+  const result=query(s,p.id,'office',{page:'office',from:date,to:date,intent:'export',format:'summary'},[])
+  assert.equal(result.rows.length,12)
+  assert.ok(result.rows.every(([day,title])=>day===date && title.startsWith('日志')))
+})
+
+test('P1 归档保证金不能用于签发首函，电子借阅不能选择纯纸质材料', () => {
+  const s=seed(), p=get(s,'p1'), c=of(s,'intake').find(r=>r.data.caseNo)
+  const before=caseMoney(s,c.id).held
+  workflowAction(s,p,c,'收取归档保证金',{amount:'50',voucher:'TEST'})
+  assert.equal(caseMoney(s,c.id).held,before)
+  assert.equal(caseMoney(s,c.id,'','9999','归档保证金').available,5000)
+  const paper={...c,kind:'files',id:'p1-paper',caseId:c.id,status:'已冻结',data:{carrier:'纸质'}}
+  s.rows.push(paper)
+  assert.throws(()=>save(s,p,'loans',{caseId:c.id,type:'电子阅卷',loanFiles:paper.id,title:'指定材料',purpose:'测试',due:'2050-01-01'}),/电子附件/)
+})
+
+test('P1 创收按分取整，个人只看本人，跨团队主任与审计员查不到明细', async () => {
+  const {distributionAmounts}=await vite.ssrLoadModule('/src/domain/distributions.ts')
+  const amounts=distributionAmounts(101,[{rate:'33.33',tax:'0'},{rate:'33.33',tax:'0'},{rate:'33.34',tax:'0'}])
+  assert.equal(amounts.reduce((sum,x)=>sum+x.net,0),101)
+  const s=seed(), p=get(s,'p1')
+  const share={...p,id:'p1-share',kind:'shares',team:'t1',status:'已付款',data:{beneficiary:'ordinary'},history:[{at:day(),by:'测试',action:'付款',note:''}]}
+  s.rows.push(share)
+  const ordinary={...p,id:'ordinary',data:{...p.data,roles:'lawyer',teams:'t1'}}
+  assert.equal(canSee(s,ordinary,share),true)
+  assert.equal(canSee(s,{...ordinary,id:'teammate'},share),false)
+  const outsider={...p,id:'outsider',data:{...p.data,teams:'t2',roles:'director、auditrole'}}
+  s.rows.push(outsider)
+  assert.equal(canSee(s,outsider,share),false)
+  assert.ok(!query(s,outsider.id,'settings',{page:'audit',intent:'list',word:share.id},[]).rows.some(x=>x.data.source===share.id))
+})
+
+test('归档目录按案类匹配必交材料，自定义清单优先于全所，保留历史规则', async () => {
+  const {archiveCategories,archiveRequired}=await vite.ssrLoadModule('/src/domain/model.ts')
+  const s=seed()
+  const civil=of(s,'intake').find(r=>r.data.type==='民事'), criminal=of(s,'intake').find(r=>r.data.type==='刑事')
+  assert.ok(archiveCategories(s,civil.id).includes('诉辩文书'))
+  assert.ok(archiveCategories(s,criminal.id).includes('会见笔录'))
+  const rules=of(s,'rules').find(r=>r.data.type==='归档材料')
+  s.rows.push({...rules,id:'civil-rule',data:{...rules.data,applies:'民事',value:'委托合同、判决书'}})
+  assert.deepEqual(archiveRequired(s,civil.id),['委托合同','判决书'])
+  assert.deepEqual(archiveRequired(s,criminal.id),['委托合同','办结报告'])
+  const previous={...civil,status:'审批中',data:{}}
+  assert.deepEqual(archiveRequired(s,civil.id,previous),['委托合同','办结报告'])
+  previous.data.requiredMaterials='原版合同'
+  assert.deepEqual(archiveRequired(s,civil.id,previous),['原版合同'])
+})
+test('Flowable 会签改派仅接受异常节点的未签席位和合格接手人', () => {
+  const s=seed(), admin=get(s,'p1'), source=of(s,'intake')[0]
+  const task={...source,kind:'tasks',id:'routing-test',status:'审批中',data:{engine:'flowable',source:source.id,
+    node:'合伙人会签',due:'2099-01-01',assignmentMode:'all',pendingSeats:'former、p2',candidateIds:'p2',replacementUsers:'p2、p3'}}
+  s.rows.push(task)
+  assert.ok(projected(s,admin,'exceptions').includes(task))
+  const act=(from,person)=>workflowAction(s,admin,task,'改派',{from,person,note:'原经办人调岗'})
+  assert.throws(()=>act('','p3'),/原办理人/)
+  assert.throws(()=>act('former','p2'),/承担/)
+  assert.throws(()=>act('列席人','p3'),/原办理人/)
+  assert.throws(()=>act('former','未授权人员'),/接手人员/)
+  act('former','p3')
+  assert.equal(task.data.engineOrigin,'former')
+  assert.equal(task.data.engineTarget,'p3')
+  assert.equal(task.data.engineAction,'改派')
+  assert.equal(task.status,'流转中')
+})
+test('独立事项的发票、合同及核销计入财务汇总，与导出、团队及案类过滤一致', () => {
+  const s = seed(), actor = get(s,'p1'), day = '2050-01-01'
+  const base = {title:'验证',owner:actor.id,team:'t1',date:day,caseId:'',history:[]}
+  s.rows.push(
+    {...base,id:'free-invoice',kind:'invoices',status:'已开票',data:{actual:'900',amount:'1000',issuedDay:day}},
+    {...base,id:'free-contract',kind:'contracts',status:'履行中',data:{amount:'1200'}},
+    {...base,id:'free-receipt',kind:'receipts',status:'已核销',data:{amount:'500',day,allocations:JSON.stringify([{contract:'free-contract',fee:'500',deposit:'0',date:day}])}},
+  )
+  const read = (filters={})=>query(s,actor.id,'reports',{page:'financial',from:day,to:day,...filters},[])
+  const report = read({team:'t1'})
+  assert.equal(report.已开票额[0].value,90000)
+  assert.equal(report.合同应收[0].value,120000)
+  assert.equal(report.律师费核销[0].value,50000)
+  assert.equal(read({type:'民事'}).已开票额.length,0)
+  assert.equal(read({team:'t2'}).已开票额.length,0)
+  const csv = read({intent:'export',group:'案类'})
+  const other = csv.rows.find(r=>r[0]==='未关联案件')
+  for (const [metric,amount] of [['已开票额',900],['合同应收',1200],['律师费核销',500]]) assert.equal(other[csv.headers.indexOf(metric)],amount)
+})
+function tx(s, fn) {
+  const d = structuredClone(s)
+  const out = fn(d)
+  Object.assign(s, d)
+  return out
+}
+test('合同台账分别显示本期与整案金额，按案类筛选且导出相同列', () => {
+  const s=seed(), c=get(s,'case0'), actor=get(s,'p1')
+  const base={caseId:c.id,team:c.team,date:day(),owner:actor.id,history:[]}
+  s.rows.push({...base,kind:'contracts',id:'period01',title:'测试合同第一期',status:'履行中',data:{amount:'1200',installment:'一期'}},
+    {...base,kind:'invoices',id:'i01',title:'本期发票',status:'已开票',data:{contract:'period01',actual:'95',amount:'100'}},
+    {...base,kind:'invoices',id:'i02',title:'旧发票',status:'已开票',data:{amount:'20'}})
+  const params={page:'contracts',word:'测试合同第一期',type:c.data.type}
+  const row=query(s,'p1','finance',{...params,intent:'list'},[]).rows[0]
+  assert.equal(row.data.installmentBilled,'95.00')
+  assert.equal(+row.data.caseBilled,caseMoney(s,c.id).billed/100)
+  assert.equal(+row.data.caseRefunded,caseMoney(s,c.id).paid/100)
+  assert.ok(row.data.archiveState)
+  const report=query(s,'p1','finance',{...params,intent:'export'},[])
+  assert.equal(report.rows[0][report.headers.indexOf('已开票（本期）')],95)
+  const period2={...s.rows.find(x=>x.id==='period01'),id:'period02',title:'测试合同第二期'}
+  s.rows.push(period2)
+  const both={...params,word:'测试合同第',pageSize:'1'}
+  const summary=query(s,actor.id,'finance',{...both,intent:'list'},[]).summary
+  assert.equal(summary.find(m=>m.label==='合同金额').value,2400)
+  assert.equal(summary.find(m=>m.label==='所涉案件已开票').value,caseMoney(s,c.id).billed/100)
+  assert.deepEqual(query(s,actor.id,'finance',{...both,intent:'export',format:'summary'},[]).rows,summary.map(m=>[m.label,m.value]))
+})
+function perform(s, person, id, name, v = {}) {
+  return tx(s, (d) => workflowAction(d, get(d, person), get(d, id), name, v))
+}
+function write(s, person, kind, v, id) {
+  return tx(s, (d) => save(d, get(d, person), kind, v, id)).id
+}
+const taskFor = (s, id) => of(s, 'tasks').find((t) => t.data.source === id && t.status === '审批中')
+function send(s, person, id) {
+  perform(s, person, id, '提交审批')
+  return taskFor(s, id).id
+}
+function approve(s, person, task, values = {}) {
+  perform(s, person, task, '通过', values)
+}
+test('48 pages, grants, membership changes, account uniqueness and original actor snapshots', () => {
+  const s = seed()
+  assert.equal(groups.flatMap((g) => g.pages).length, 48)
+  const role = write(s, 'p1', 'roles', {
+    title: '专案协办',
+    menus: 'home、cases',
+    actions: '编辑',
+    scope: '本人',
+    status: '启用',
+  })
+  const data = {
+    title: '试用人员',
+    account: 'demo.extra',
+    department: 'd1',
+    teams: 't1、t2',
+    roles: role,
+    status: '启用',
+  }
+  const person = write(s, 'p1', 'people', data)
+  assert.equal(access(s, get(s, person)).menus.has('cases'), true)
+  assert.equal(access(s, get(s, person)).menus.has('roles'), false)
+  assert.throws(() => write(s, 'p1', 'people', data), /账号/)
+  write(s, 'p1', 'people', { ...data, title: '经办人乙' }, person)
+  write(
+    s,
+    'p1',
+    'roles',
+    { ...get(s, role).data, title: '专案协办', members: person, menus: 'home' },
+    role,
+  )
+  assert.equal(access(s, get(s, person)).menus.has('cases'), false)
+  assert.throws(() => tx(s, (d) => remove(d, get(d, 'p1'), get(d, 'reviewer'))), /引用/)
+  tx(s, (d) => remove(d, get(d, 'p1'), get(d, person)))
+  tx(s, (d) => remove(d, get(d, 'p1'), get(d, role)))
+  assert.equal(get(s, person).status, '已删除')
+})
+test('intake, self-recusal, supplement, approval version snapshot and one case number', () => {
+  const s = seed(),
+    v = {
+      ...get(s, 'case0').data,
+      title: '独立演示合同争议',
+      lawyer: 'p2',
+      team: 't1',
+      client: '甲方演示',
+      opponent: '乙方演示',
+      materials: '签字合同.pdf',
+    }
+  delete v.caseNo
+  delete v.approved
+  const id = write(s, 'p2', 'intake', v)
+  assert.throws(() => send(s, 'p2', id), /笔录/)
+  v.materials = '签字合同.pdf、笔录.pdf、风险告知书.pdf'
+  write(s, 'p2', 'intake', v, id)
+  let t = send(s, 'p2', id)
+  assert.ok(!candidates(s, get(s, t)).some((p) => p.id === 'p2'))
+  assert.throws(() => approve(s, 'p2', t), /回避/)
+  perform(s, 'p1', t, '退补', { note: '请补收费依据' })
+  assert.equal(get(s, id).status, '待补正')
+  write(s, 'p2', 'intake', { ...v, feeBasis: '试点收费指引补充说明' }, id)
+  assert.equal(send(s, 'p2', id), t)
+  approve(s, 'p1', t)
+  assert.equal(get(s, t).data.node, '收费依据复核')
+  approve(s, 'p1', t)
+  assert.ok(get(s, id).data.caseNo)
+  assert.throws(() => approve(s, 'p1', t), /办理/)
+  assert.equal(get(s, t).history.filter((h) => h.snapshot).length, 2)
+})
+test('conflict search catches adviser subsidiaries and ambiguous names, confidential case is scoped', () => {
+  const s = seed(),
+    probe = { ...get(s, 'case0'), data: { client: '新主体', opponent: '远舟供应链有限公司' } }
+  assert.ok(issues(s, probe).some((x) => x.includes('子公司')))
+  probe.data.opponent = '顾子衡'
+  assert.ok(issues(s, probe).some((x) => x.includes('同名')))
+  assert.equal(canSee(s, get(s, 'p3'), get(s, 'case9')), false)
+  assert.equal(
+    projected(s, get(s, 'p3'), 'cases').some((r) => r.id === 'case9'),
+    false,
+  )
+})
+test('conflict review preserves executed and skipped steps, evidence and disclosure at read time', () => {
+  const s = seed()
+  const secret = get(s,'case9')
+  Object.assign(secret.data,{caseNo:'验证案号',client:'保密比对主体'})
+  const owner = get(s,'p3')
+  const check = recordConflictCheck(s,owner,{client:'新检索主体',opponent:'保密比对主体、远舟供应链有限公司、顾子衡'})
+  const forUser = id => get(view(s,id,[]),check.id)
+  const trace = readReview(check.data.reviewTrace)
+  assert.deepEqual(trace.steps.map(step=>step.rule),['affiliation','caseRoles','adviser','duplicate'])
+  assert.deepEqual(trace.steps.map(step=>step.status),['未命中','需复核','需复核','需复核'])
+  assert.ok(trace.steps[1].findings.some(f=>f.records.includes(secret.id) && f.note.includes('委托方')))
+  assert.ok(trace.steps[2].findings.some(f=>f.note.includes('登记子公司')))
+  assert.ok(readReview(forUser('p3').data.reviewTrace).steps.every(step=>!step.findings.length && step.count===undefined))
+  assert.equal(forUser('p3').data.evidence,'')
+  const restricted = forUser('p1')
+  assert.ok(restricted.data.evidence.includes('受限记录'))
+  assert.ok(!restricted.data.reviewTrace.includes(secret.id))
+  assert.ok(readReview(restricted.data.reviewTrace).steps.every(step=>Number.isInteger(step.count)))
+  secret.data.assistants = 'p1'
+  secret.data.client = '变更后的名称'
+  assert.ok(forUser('p1').data.evidence.includes(secret.id))
+  const skipped = recordConflictCheck(s,owner,{client:'无关联档案的新主体',source:secret.id})
+  const steps = readReview(skipped.data.reviewTrace).steps
+  assert.deepEqual(steps.map(step=>step.status),['未执行','未命中','未执行','未命中'])
+  assert.equal(steps[1].count,of(s,'intake').filter(r=>r.data.caseNo && r.id!==secret.id).length)
+  assert.equal(readReview(get(s,'check1').data.reviewTrace),undefined)
+})
+test('contract and receipts, split allocations, advance invoice, first and subsequent letter', () => {
+  const s = seed(),
+    id = 'case0'
+  const m = caseMoney(s, id)
+  assert.deepEqual(
+    [m.due, m.fee, m.billed, m.remaining, m.held],
+    [3000000, 1150000, 1500000, 1850000, 50000],
+  )
+  const rc = write(s, 'p5', 'receipts', {
+    title: '回款',
+    caseId: id,
+    amount: '1000',
+    payer: '模拟付款人',
+    voucher: 'R-QA',
+    day: day(),
+  })
+  perform(s, 'p5', rc, '核销分摊', { contract: 'ct0', fee: '900', deposit: '100' })
+  assert.throws(
+    () => perform(s, 'p5', rc, '核销分摊', { contract: 'ct0', fee: '1', deposit: '0' }),
+    /余额/,
+  )
+  const inv = write(s, 'p2', 'invoices', {
+    title: '分期开票',
+    caseId: id,
+    buyer: '第三方',
+    amount: '2000',
+    installment: '第二期',
+    reason: '按约定先开票',
+    taxId: 'DEMO',
+  })
+  approve(s, 'p5', send(s, 'p2', inv))
+  perform(s, 'p5', inv, '登记开票', { voucher: 'F-QA' })
+  assert.equal(caseMoney(s, id).billed, 1700000)
+  const lt = write(s, 'p2', 'letters', {
+    title: '再次代理函',
+    path: '已登记案件',
+    caseId: id,
+    type: '代理公函',
+    party: '第二当事人',
+    recipient: '仲裁机构',
+    copies: '1',
+  })
+  approve(s, 'p6', send(s, 'p2', lt))
+  perform(s, 'p6', lt, '登记签发')
+  assert.ok(get(s, lt).data.issuedNo)
+  assert.equal(caseMoney(s, id).held, 60000)
+  const first = write(s, 'p2', 'letters', {
+    title: '普通首函',
+    path: '已登记案件',
+    caseId: 'case4',
+    type: '代理公函',
+    party: '委托人',
+    recipient: '法院',
+    copies: '1',
+  })
+  approve(s, 'p6', send(s, 'p2', first))
+  assert.throws(() => perform(s, 'p6', first, '登记签发'), /押金/)
+})
+test('风险代理关键词、案件类型和笔录日期容差在受案提交时生效', () => {
+  const s = seed()
+  const v = {...get(s,'case0').data, title:'新事项', lawyer:'p2', team:'t1', client:'甲', opponent:'乙',
+    type:'民事', feeType:'风险代理', ratio:'5', subject:'离婚财产争议', signed:day(), interview:day(),
+    materials:'委托合同.pdf、笔录.pdf、风险告知.pdf'}
+  const id = write(s,'p2','intake',v)
+  assert.throws(()=>send(s,'p2',id), /离婚.*禁止风险代理/)
+  write(s,'p2','intake',{...v,type:'刑事',subject:'刑事辩护',defendant:'被告',relationship:'母亲'},id)
+  assert.throws(()=>send(s,'p2',id), /刑事.*禁止风险代理/)
+  write(s,'p2','intake',{...v,subject:'货款纠纷',signed:'2026-10-10',interview:'2026-10-13'},id)
+  assert.throws(()=>send(s,'p2',id), /相差不能超过 2 天/)
+  write(s,'p2','intake',{...v,subject:'货款纠纷',signed:'2026-10-10',interview:'2026-10-08'},id)
+  assert.ok(send(s,'p2',id))
+})
+test('同集团客户和既有刑事案件被告人参与利冲检索', () => {
+  const s = seed()
+  for (const title of ['甲子公司','乙子公司']) write(s,'p1','clients',{title,type:'单位',team:'t1',groupName:'测试集团'})
+  const probe = {...get(s,'case0'),id:'probe',data:{client:'乙子公司',opponent:'甲子公司'}}
+  assert.ok(issues(s,probe).some(x=>x.includes('集团')))
+  const criminal = get(s,'case7')
+  criminal.data.defendant = '被告测试'
+  probe.data = {client:'无关委托人',opponent:'被告测试'}
+  assert.ok(issues(s,probe).some(x=>x.includes(criminal.id)))
+})
+test('介绍信及调查证明按用途独立编号并固定签发时模板', () => {
+  const s=seed()
+  const issue = type => {
+    const id=write(s,'p2','letters',{title:type,path:'已登记案件',caseId:'case4',type,party:'委托人',recipient:'收件单位',copies:'1'})
+    approve(s,'p6',send(s,'p2',id))
+    perform(s,'p6',id,'登记签发')
+    return get(s,id).data
+  }
+  const intro=issue('介绍信'), proof=issue('调查专用证明'), next=issue('介绍信')
+  assert.equal(intro.issueSequence,'1')
+  assert.equal(proof.issueSequence,'1')
+  assert.equal(next.issueSequence,'2')
+  assert.notEqual(intro.issuedNo,proof.issuedNo)
+  assert.ok(intro.template && proof.template && intro.template!==proof.template)
+})
+test('temporary first criminal visit, no second visit until criminal case is approved', () => {
+  const s = seed(),
+    v = {
+      title: '会见函',
+      path: '刑事临时事项',
+      oldNo: '临-01',
+      proof: '首函特批',
+      type: '刑事会见函',
+      party: '演示当事人',
+      recipient: '看守所',
+      copies: '1',
+    }
+  const first = write(s, 'p1', 'letters', v)
+  approve(s, 'p6', send(s, 'p1', first))
+  perform(s, 'p6', first, '登记签发')
+  const next = write(s, 'p1', 'letters', v)
+  assert.throws(() => send(s, 'p1', next), /再次会见/)
+  write(s, 'p1', 'letters', { ...v, path: '已登记案件', caseId: 'case7' }, next)
+  approve(s, 'p6', send(s, 'p1', next))
+  perform(s, 'p6', next, '登记签发')
+  assert.ok(get(s, next).data.issuedNo)
+})
+test('case closing, archive corrections and actual refund with pending amount reserved', () => {
+  const s = seed(),
+    id = 'case0',
+    closed = write(s, 'p2', 'closing', {
+      caseId: id,
+      type: '正常结案',
+      day: day(),
+      result: '办结',
+      settlement: '分期收款',
+    })
+  assert.ok(closed)
+  const ar = write(s, 'p2', 'archives', {
+    title: '归档验收演示',
+    caseId: id,
+    location: 'A柜2盒',
+    handover: 'p2',
+    checklist: '委托合同、办结报告',
+  })
+  const t = send(s, 'p2', ar)
+  assert.throws(() => approve(s, 'p7', t, { check: '委托合同' }), /逐项/)
+  perform(s, 'p7', t, '退补', { note: '核对办结报告' })
+  send(s, 'p2', ar)
+  approve(s, 'p7', t, { check: '委托合同、办结报告' })
+  assert.equal(get(s, id).status, '已归档')
+  assert.ok(get(s, ar).data.frozen.includes('办结报告'))
+  const refund = write(s, 'p2', 'deposits', { caseId: id, amount: '500', account: '尾号1021' })
+  const rt = send(s, 'p2', refund)
+  assert.equal(caseMoney(s, id).available, 0)
+  const duplicate = write(s, 'p2', 'deposits', { caseId: id, amount: '500', account: '尾号1021' })
+  assert.throws(() => send(s, 'p2', duplicate), /可退余额/)
+  approve(s, 'p5', rt)
+  perform(s, 'p5', refund, '付款失败', { voucher: '账号待核' })
+  assert.equal(caseMoney(s, id).balance, 50000)
+  perform(s, 'p5', refund, '登记付款', { voucher: 'P-QA' })
+  assert.equal(caseMoney(s, id).balance, 0)
+})
+test('read receipts do not complete tasks, repeat calendar conflicts and historical import posts once', () => {
+  const s = seed()
+  perform(s, 'p1', 'task1', '确认阅读')
+  assert.ok(projected(s, get(s, 'p1'), 'pending').some((x) => x.id === 'task1'))
+  const v = {
+    title: '周值班',
+    day: day(7),
+    time: '09:00',
+    endTime: '10:00',
+    person: 'p3',
+    repeat: '每周',
+    type: '顾问值班',
+  }
+  write(s, 'p3', 'calendar', v)
+  assert.throws(() => write(s, 'p3', 'calendar', { ...v, day: day(14) }), /重叠/)
+  const id = write(s, 'p8', 'imports', {
+    title: '历史代理函',
+    type: '公函',
+    oldNo: 'OLD-001',
+    mapping: '函号映射',
+  })
+  perform(s, 'p8', id, '确认补录')
+  assert.equal(get(s, get(s, id).data.posted).data.issuedNo, 'OLD-001')
+  assert.throws(() => perform(s, 'p8', id, '确认补录'), /核对/)
+})
+
+test('a scoped template adds a conditional review node and preserves running versions', () => {
+  const s = seed()
+  const flow = write(s, 'p8', 'flows', {
+    ...get(s, 'flow3').data,
+    title: '团队开票加审',
+    teams: 't1',
+    extraStages: JSON.stringify([{ name: '主任复核', role: 'director', threshold: '1000' }]),
+  })
+  perform(s, 'p8', flow, '发布版本')
+  const invoice = write(s, 'p2', 'invoices', {
+    title: '超额复核',
+    caseId: 'case0',
+    buyer: '青禾科技有限公司',
+    amount: '2000',
+    reason: '分期提前开票',
+    taxId: 'DEMO',
+    installment: '1',
+  })
+  const task = send(s, 'p2', invoice)
+  write(s, 'p8', 'flows', { ...get(s, flow).data, title: '拟取消加审', extraStages: '[]' }, flow)
+  approve(s, 'p5', task)
+  assert.equal(get(s, task).data.node, '主任复核')
+  assert.equal(get(s, invoice).status, '审批中')
+  approve(s, 'p1', task)
+  assert.equal(get(s, invoice).status, '待开票')
+})
+test('cash deposit, waived deposit and actual invoice value reconcile separately', () => {
+  const s = seed()
+  perform(s, 'p5', 'case4', '登记收押', { amount: '500', voucher: 'CR-QA' })
+  assert.equal(caseMoney(s, 'case4').available, 50000)
+  perform(s, 'p5', 'case6', '登记减免', { amount: '500', voucher: '免押批件' })
+  assert.equal(caseMoney(s, 'case6').available, 0)
+  const invoice = write(s, 'p2', 'invoices', {
+    title: '提前开票',
+    caseId: 'case4',
+    buyer: '启辰设备有限公司',
+    amount: '1000',
+    reason: '按约定提前开票',
+    taxId: 'DEMO',
+    installment: '1',
+  })
+  approve(s, 'p5', send(s, 'p2', invoice))
+  assert.throws(() => perform(s, 'p5', invoice, '登记开票', { voucher: 'F2', actual: '980' }), /差异/)
+  perform(s, 'p5', invoice, '登记开票', { voucher: 'F2', actual: '980', note: '本次实际核准980元' })
+  assert.equal(caseMoney(s, 'case4').billed, 98000)
+})

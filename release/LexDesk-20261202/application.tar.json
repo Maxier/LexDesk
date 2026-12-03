@@ -1,0 +1,13 @@
+{
+  "sha256": "7F59F50681FBC5FC6689E09F9BA42814448D3B4EF2BE03BEDCF0DF255A9829C9",
+  "images": [
+    {
+      "id": "sha256:17d55a51b80258cd7f9be78a198431adb466221ebb87d2b30bbf72649fb81ab1",
+      "tag": "lexdesk/api:20261202"
+    },
+    {
+      "id": "sha256:ee3e7e5603f21c8895e7bd85fc2266b9f8ab4dcd816ce78f919167d3ad76c6cf",
+      "tag": "lexdesk/web:20261202"
+    }
+  ]
+}

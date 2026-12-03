@@ -1,0 +1,33 @@
+{
+  "name": "lexdesk-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@ant-design/pro-components": "3.1.15-9",
+    "@form-create/ant-design-vue": "3.3.6",
+    "@form-create/antd-designer": "3.6.0",
+    "@rc-component/motion": "1.4.0",
+    "@xyflow/react": "^12.12.1",
+    "ant-design-vue": "4.2.6",
+    "antd": "^6.0.0",
+    "dayjs": "1.11.23",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "vue": "3.5.46"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.65.1",
+    "typescript": "~5.9.3",
+    "vite": "^6.0.0"
+  }
+}

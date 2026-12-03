@@ -1,0 +1,252 @@
+:root { color-scheme: light; --oa-blue: var(--lex-accent, #1677ff); font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; color: var(--lex-text, #172b4d); }
+body { margin: 0; background: transparent; }
+._fc-designer ._fc-m-drag {
+  container: studio-canvas / inline-size;
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-lighting);
+}
+._fc-designer ._fc-l-title, ._fc-designer ._fc-r-title { color: var(--lex-text, #20324a); }
+._fc-designer ._fc-l-tab.active, ._fc-designer ._fc-r-tab.active { color: var(--oa-blue); }
+._fc-designer.ant-layout { min-height: 0; }
+/* Keep the form grid's column gutter inside the drawing surface. */
+._fc-m-drag > .form-create > .fc-form-row { margin-inline: 0 !important; }
+._fc-designer ._fc-m-drag { max-width: 100%; }
+._fc-designer ._fc-m-drag > form > .fc-form-row > ._fd-draggable-drag {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: flex-start;
+  padding: clamp(8px, 1.3cqi, 18px) clamp(6px, 1.2cqi, 16px) 56px;
+  overscroll-behavior: contain;
+}
+._fc-m-drag > form > .fc-form-row > ._fd-draggable-drag > ._fc-draggable-item {
+  --studio-column: 100%;
+  --studio-display: block;
+  display: var(--studio-display);
+  flex: 0 0 var(--studio-column);
+  width: var(--studio-column);
+  min-width: 0;
+}
+/* Keep offset and custom-flex layouts in their original full-width wrapper. */
+._fc-m-drag ._fc-draggable-item:has(> ._fd-drag-tool > .fc-form-col:is([class*="-offset-"], [class*="-push-"], [class*="-pull-"], [class*="-order-"], [style*="flex:"])) {
+  flex-basis: 100%;
+  width: 100%;
+}
+._fc-m-drag > form > .fc-form-row > ._fd-draggable-drag > ._fc-draggable-item > ._fd-drag-tool > .fc-form-col[class*="ant-col-"]:not([class*="-offset-"], [class*="-push-"], [class*="-pull-"], [class*="-order-"], [style*="flex:"]) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  flex-basis: 100%;
+}
+._fc-designer ._fc-m-con { padding: 10px 2px 0; }
+._fc-designer ._fc-m-drag.pc { width: min(100%, 1120px); }
+._fc-designer ._fc-m-drag ._fd-drag-tool:not(:hover, .active, ._fd-drop-hover) { outline-color: transparent; }
+._fc-designer ._fc-m-drag ._fd-drag-tool:is(:hover, .active) {
+  outline-offset: -1px;
+  border-radius: var(--glass-control-radius);
+  background-color: color-mix(in srgb, var(--oa-blue) 4%, transparent);
+}
+._fc-designer ._fc-m-drag ._fd-drag-tool.active { outline: 1px solid var(--oa-blue); }
+._fc-designer ._fc-m-drag ._fd-drag-tool { scroll-margin-block: 8px; }
+._fc-designer ._fc-m-drag :is(.ghost, .sortable-ghost, ._fd-drag-tool._fd-drop-hover) {
+  outline: 2px dashed var(--lex-accent); outline-offset: -2px;
+  border-radius: var(--glass-control-radius); background-color: var(--lex-selected);
+}
+._fc-designer ._fc-m-drag .ghost { opacity: .65; }
+._fc-designer ._fc-l-list ._fc-l-item:active { cursor: grabbing; }
+@media (prefers-reduced-motion: no-preference) {
+  ._fc-designer :is(._fc-l-item, ._fd-drag-tool) { transition: background-color 140ms ease-out, outline-color 140ms ease-out; }
+  ._fc-designer ._fc-l-item { transition: scale 150ms ease-out, background-color 140ms ease-out; }
+  ._fc-designer ._fc-l-item:active { scale: .96; }
+  ._fc-designer ._fd-drag-tool.active { animation: studio-field-selected 300ms ease-out; }
+  @keyframes studio-field-selected {
+    from { box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--oa-blue) 37%, transparent); }
+    to { box-shadow: inset 0 0 0 0 transparent; }
+  }
+  ._fc-r-config :is(._fc-r-tab-props, ._fc-r-tab-form) { animation: studio-inspector-in 200ms ease-out; }
+  @keyframes studio-inspector-in { from { opacity: .55; translate: 5px 0; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  ._fc-designer ._fc-draggable-item, ._fc-designer ._fc-l-item { transition: none !important; }
+}
+._fc-designer ._fc-m-drag ._fd-drag-tool:has(> .fc-form-col) { padding-block: 5px; }
+._fc-designer :is(._fc-l, ._fc-r) .ant-layout-content {
+  overscroll-behavior: contain;
+}
+._fc-designer { --studio-palette: clamp(224px, 17vw, 248px); --studio-inspector: clamp(320px, 24vw, 380px); }
+._fc-designer ._fc-l:has(._fc-l-tabs), ._fc-designer ._fc-r {
+  flex: 0 0 var(--panel-width) !important;
+  min-width: var(--panel-width) !important;
+  max-width: var(--panel-width) !important;
+  width: var(--panel-width) !important;
+}
+._fc-designer ._fc-l { --panel-width: var(--studio-palette); max-width: calc(100% - 74px) !important; }
+._fc-designer ._fc-r { --panel-width: var(--studio-inspector); }
+._fc-designer ._fc-r ._fc-r-config { grid-template-columns: minmax(0, 1fr); }
+._fc-designer ._fc-r ._fc-r-config > div { min-width: 0; }
+@media (max-width: 1200px) {
+  ._fc-designer { --studio-palette: 214px; }
+  /* FormCreate sets a 40px inline height even when the action row wraps. */
+  ._fc-designer ._fc-m-tools { height: auto !important; min-height: 40px; flex-wrap: wrap; gap: 4px; padding-block: 4px; }
+  ._fc-designer ._fc-m-tools-r { overflow: visible; flex-wrap: wrap; }
+  ._fc-designer ._fc-m-con { padding-inline: 10px; }
+}
+@media (max-width: 1040px) {
+  ._fc-designer {
+    --studio-palette: min(230px, calc(100vw - 108px));
+    --studio-inspector: min(360px, calc(100vw - 28px));
+  }
+  ._fc-designer :is(._fc-l-menu, ._fc-l, ._fc-r) {
+    position: absolute; top: 0; bottom: 0; z-index: 2;
+    box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+  }
+  ._fc-designer ._fc-l-menu { left: 0; }
+  ._fc-designer ._fc-l { left: 40px; }
+  ._fc-designer ._fc-l:not(:has(._fc-l-tabs)) {
+    min-width: 0 !important;
+    max-width: calc(100% - 108px) !important;
+  }
+  ._fc-designer ._fc-r { right: 0; }
+  ._fc-designer ._fc-m-con { padding-inline: 12px; }
+  ._fc-designer :is(._fc-l-open, ._fc-r-open, ._fc-l-close, ._fc-r-close) { width: 28px; }
+  ._fc-designer ._fc-l-close { right: -28px; }
+  ._fc-designer ._fc-r-close { left: -28px; }
+}
+
+._fc-designer ._fc-l-group { border: 0; margin: 0; padding: 10px 12px 12px; }
+._fc-designer ._fc-l-group + ._fc-l-group { border-top: 1px solid var(--lex-line, #edf1f6); }
+._fc-designer ._fc-l-title { padding: 5px 2px 8px; font-size: 13px; font-weight: 650; }
+._fc-designer ._fc-l-title i { font-size: 11px; color: var(--lex-secondary, #72849a); }
+._fc-designer ._fc-l-group ._fc-l-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+._fc-designer ._fc-l-list ._fc-l-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 4px;
+  min-height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--glass-control-radius);
+  background: transparent;
+  color: var(--lex-text, #394a60);
+  text-align: left;
+  line-height: 1.3;
+  cursor: grab;
+}
+._fc-designer ._fc-l-list ._fc-l-item:hover {
+  color: var(--oa-blue);
+  border-color: color-mix(in srgb, var(--oa-blue) 40%, transparent);
+  background: var(--lex-selected, #eaf3ff);
+}
+._fc-designer ._fc-l-list ._fc-l-icon { display: flex; padding: 0; color: var(--lex-secondary, #536b89); }
+._fc-designer ._fc-l-list ._fc-l-icon i { font-size: 16px; }
+._fc-designer :is(._fc-l-tabs, ._fc-r-tabs, ._fc-m-tools) { border-color: var(--lex-line, #e1e7ef); }
+._fc-designer :is(._fc-l-tab, ._fc-r-tab) { margin-inline: 6px; color: var(--lex-secondary, #596a80); font-weight: 550; }
+._fc-designer ._fc-r-tab:only-child { color: var(--lex-text, #24344a); }
+._fc-designer ._fc-m-tools .devices { display: flex; align-items: center; padding: 2px; border-radius: 6px; background: var(--lex-raised, #f2f5f9); }
+._fc-designer ._fc-m-tools .devices .fc-icon {
+  display: grid; place-items: center; width: 24px; height: 22px; margin: 0; font-size: 15px; border-radius: 4px;
+}
+._fc-designer ._fc-m-tools .devices .active { background: var(--lex-surface, white); color: var(--oa-blue); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
+._fc-designer ._fc-m-tools :is(._fd-btn-primary, ._fd-btn-danger):not(:hover) {
+  background: transparent !important; border-color: transparent !important; color: var(--lex-secondary, #53657b) !important; box-shadow: none;
+}
+._fc-designer ._fc-r-tab-form, ._fc-designer ._fc-r-tab-props { color: var(--lex-text, #24344a); }
+._fc-designer .studio-inspector-section {
+  flex: 0 0 100%; width: 100%;
+  margin: 4px 0 12px; padding-top: 12px; border-top: 1px solid var(--lex-line, #e5eaf1);
+  font-size: 13px; font-weight: 650; color: var(--lex-text, #21324a);
+}
+._fc-designer .studio-inspector-section:first-child { margin-top: 0; padding-top: 0; border: 0; }
+._fc-r-tab-form .ant-form-item-row:has(.ant-switch) {
+  flex-flow: row nowrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+._fc-r-tab-form .ant-form-item-row:has(.ant-switch) > :is(.ant-form-item-label, .ant-form-item-control) {
+  flex: 0 1 auto; padding-block: 0; min-height: 24px; width: auto;
+}
+
+[data-theme="dark"] ._fc-designer,
+[data-theme="dark"] ._fc-designer :is(.ant-layout-sider, .ant-layout-header, .ant-layout-content, ._fc-l-item, ._fc-m-input-handle, ._fc-r-open, ._fc-l-open) {
+  background: var(--lex-surface);
+  color: var(--lex-text);
+  border-color: var(--lex-line);
+}
+[data-theme="dark"] ._fc-designer :is(._fc-l-label, ._fc-struct-tree) { color: var(--lex-text); }
+[data-theme="dark"] ._fc-designer ._fc-m-con { background: var(--lex-bg); }
+[data-theme="dark"] ._fc-designer :is(._fc-l-close, ._fc-r-close) { background: var(--lex-raised); color: var(--lex-secondary); }
+[data-theme="dark"] ._fc-designer ._fc-m-tools .line { background: var(--lex-line); }
+[data-theme="dark"] ._fc-designer :is(._fc-child-empty, .drag-holder, ._fc-field-node, .CodeMirror-scroll) {
+  background-color: var(--lex-raised);
+  color: var(--lex-secondary);
+}
+
+/* The outer grid is flush with an iframe. A negative gutter here adds a second scrollbar on Windows. */
+.oa-form-document #studio { display: flow-root; }
+.oa-form-document #studio > form > .fc-form-row { margin-inline: 0 !important; }
+.oa-form-document #studio > form { padding: 8px 18px 16px; }
+/* Apply the field theme to the canvas, the designer's native preview, and the OA renderer. */
+:is(.oa-form-document, ._fc-m-drag, ._fd-preview-dialog) {
+  & .fc-form-item { margin-bottom: 16px; }
+  & .ant-form-vertical .ant-form-item-label { padding-bottom: 5px; }
+  & .ant-form-item-label > label { color: var(--lex-text, #36465b); font-size: 13px; line-height: 20px; }
+  & .fc-form-title:has(> .anticon) { display: inline-flex; align-items: center; gap: 5px; }
+  & .fc-form-title > .anticon { order: 1; color: var(--lex-secondary, #687c94); }
+  & :is(.ant-input-number, .ant-picker) { width: 100%; max-width: 100%; }
+  & :is(.ant-input-number, .ant-input, .ant-picker, .ant-select-selector) { border-color: var(--lex-line, #cfd8e3); }
+  & :is(.ant-input, .ant-input-number, .ant-picker):hover { border-color: #4096ff; }
+  & :is(.ant-input:focus, .ant-input-number-focused, .ant-picker-focused) { border-color: var(--oa-blue); }
+  & .ant-form-item-has-error :is(.ant-input,.ant-input-number,.ant-picker,.ant-select-selector) { border-color: #ff4d4f; }
+  & ._fc-title { margin-block: 12px 14px; color: var(--lex-text, #192d47); font-weight: 650; border-bottom: 1px solid var(--lex-line, #e1e7ef); }
+}
+@media (max-width: 575px) {
+  ._fc-designer ._fc-r .ant-layout-content { padding-inline: 10px; }
+  ._fc-r-config ._fd-ci-append .ant-form-vertical .ant-form-item-row { flex-flow: column nowrap; }
+  ._fc-r-config ._fd-ci-append .ant-form-vertical :is(.ant-form-item-label, .ant-form-item-control) {
+    flex: auto;
+    min-width: 0;
+    width: 100%;
+  }
+  .oa-form-document #studio > form { padding-inline: 6px; }
+  :is(.oa-form-document, ._fc-m-drag, ._fd-preview-dialog) .fc-form-item { margin-bottom: 14px; }
+}
+[data-theme="dark"] ._fc-m-drag ._fc-title { color: var(--lex-text) !important; }
+
+/* Let the workspace gradient continue through the space around the canvas. */
+:root[data-theme] ._fc-designer.ant-layout,
+:root[data-theme] ._fc-designer :is(.ant-layout, .ant-layout-content, ._fc-m-con) { background: transparent; }
+:root[data-theme] ._fc-designer :is(._fc-l, ._fc-r, ._fc-l-menu, ._fc-m-tools, ._fc-m-drag) {
+  background: var(--glass-sheen), var(--glass-panel);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--glass-inner-radius);
+  box-shadow: var(--glass-lighting);
+}
+:root[data-theme] ._fc-designer ._fc-m-drag {
+  background: var(--glass-sheet);
+  border-radius: var(--glass-radius);
+}
+:root[data-theme] ._fc-designer :is(._fc-l-menu, ._fc-m-tools) {
+  background: var(--glass-sheen), var(--glass-pane);
+  box-shadow: var(--glass-bevel);
+}
+:root[data-theme] ._fc-designer :is(._fc-l-open, ._fc-r-open, ._fc-l-close, ._fc-r-close) {
+  background: var(--glass-overlay);
+  color: var(--lex-secondary);
+  border-radius: 999px;
+}
+:root[data-theme] ._fc-designer :is(._fc-l-tabs, ._fc-r-tabs) {
+  background: var(--glass-well);
+  border-radius: var(--glass-inner-radius) var(--glass-inner-radius) 0 0;
+}
+:root[data-theme] ._fc-designer ._fc-l-list ._fc-l-item:not(:hover) { background: transparent; }
+.oa-form-document #studio > form {
+  padding-block: 16px;
+  background: var(--glass-sheen), var(--glass-panel);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--glass-inner-radius);
+}
+@media (min-width: 1041px) {
+  ._fc-designer > .ant-layout-content > .ant-layout-has-sider { gap: 12px; }
+}
+@media (max-width: 1040px) {
+  :root[data-theme] ._fc-designer :is(._fc-l, ._fc-r, ._fc-l-menu) { background: var(--glass-overlay); }
+}

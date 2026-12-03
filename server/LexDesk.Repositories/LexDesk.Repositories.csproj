@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="AWSSDK.S3" Version="3.7.414.4" />
+    <PackageReference Include="StackExchange.Redis" Version="2.9.32" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.2.2" />
+    <ProjectReference Include="../LexDesk.Repositories.Abstractions/LexDesk.Repositories.Abstractions.csproj" />
+    <ProjectReference Include="../LexDesk.Contracts/LexDesk.Contracts.csproj" />
+    <PackageReference Include="Npgsql" Version="10.0.3" />
+    <PackageReference Include="SqlSugarCore" Version="5.1.4.221" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <EmbeddedResource Include="Data/Migrations/*.sql">
+      <!-- Existing databases record these names in schema_migration. -->
+      <LogicalName>LexDesk.Api.Data.Migrations.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>
