@@ -23,6 +23,7 @@ public static class RepositoryRegistration
         }));
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<IConfigurationRepository, ConfigurationRepository>();
+        services.AddScoped<IFirmProfileRepository, FirmProfileRepository>();
         services.AddScoped<IRoleRepository, RoleRepository>();
         services.AddScoped<IPersonnelRepository, PersonnelRepository>();
         services.AddScoped<IDirectoryRepository, DirectoryRepository>();

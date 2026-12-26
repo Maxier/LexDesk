@@ -4,7 +4,6 @@ export const civilLetter = '民事一般格式'
 export const criminalLetter = '刑事一般格式'
 export const aidLetter = '法律帮助固定格式'
 export const letterFormats = [civilLetter, criminalLetter, aidLetter]
-const aidCourt = '宜昌市三峡坝区人民法院'
 const civilFields = ['plaintiff','defendingParty','representedParty']
 const additionalLawyer = ['secondLawyer','secondPhone']
 const templateFields = ['letterFormat','cause','suspect','principal','letterLawyer','lawyerPhone',...civilFields,...additionalLawyer]
@@ -44,6 +43,11 @@ export function letterDefaults(s:Store, c:Row | undefined):Data {
   }
 }
 
+export function defaultLetterRecipient(s: Store, values: Data, format = values.letterFormat) {
+  if (values.documentMode==='上传原件' || format!==aidLetter || values.recipient?.trim()) return
+  if (formatsForLetter(values.type).includes(format)) return s.firmProfile?.aidCourt || undefined
+}
+
 export function letterChange(s:Store, values:Data, key:string):Data {
   const c=s.rows.find(x=>x.kind==='intake' && x.id===values.caseId)
   const formats=formatsForLetter(values.type,c?.data.type)
@@ -53,8 +57,10 @@ export function letterChange(s:Store, values:Data, key:string):Data {
       : c ? formats[0] || '' : ''
   }
   const format=patch.letterFormat ?? values.letterFormat
-  if (format===aidLetter && !values.recipient) patch.recipient=aidCourt
-  if (format!==aidLetter && values.recipient===aidCourt && ['caseId','letterFormat'].includes(key)) patch.recipient=''
+  const aidCourt = s.firmProfile?.aidCourt
+  const court = defaultLetterRecipient(s, values, format)
+  if (court) patch.recipient=court
+  if (aidCourt && format!==aidLetter && values.recipient===aidCourt && ['caseId','letterFormat'].includes(key)) patch.recipient=''
   if (key==='representedParty' && c && ['原告','被告'].includes(values.representedParty)) {
     const plaintiff=values.representedParty==='原告'
     patch.plaintiff=(plaintiff ? c.data.client : c.data.opponent) || ''
@@ -72,7 +78,8 @@ export function prepareLetter(s:Store, c:Row | undefined, d:Data) {
     d.letterFormat ||= c ? formats[0] : ''
     for (const key of ['letterLawyer','lawyerPhone','cause','party','suspect','principal'])
       d[key] ??= defaults[key]
-    if (d.letterFormat===aidLetter) d.recipient ||= aidCourt
+    const court = defaultLetterRecipient(s,d)
+    if (court) d.recipient=court
     d.materials=''
   }
   for (const key of templateFields)

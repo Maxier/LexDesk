@@ -3,6 +3,9 @@
     <PackageReference Include="Jint" Version="4.18.0" />
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <EmbeddedResource Include="Business/domain.js" />
+    <EmbeddedResource Include="../../services/intake-flow/src/main/resources/letters/*.docx">
+      <LogicalName>LexDesk.Letters.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <ProjectReference Include="../LexDesk.Services.Abstractions/LexDesk.Services.Abstractions.csproj" />
     <ProjectReference Include="../LexDesk.Repositories.Abstractions/LexDesk.Repositories.Abstractions.csproj" />
     <ProjectReference Include="../LexDesk.Contracts/LexDesk.Contracts.csproj" />

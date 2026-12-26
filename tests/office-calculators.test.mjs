@@ -1,8 +1,54 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { calculators } from '../apps/web/src/tools/calculators.ts'
+import { calculatorRegion, calculators, firmCalculators } from '../apps/web/src/tools/calculators.ts'
 
-const amounts = (key, input) => calculators[key].run(input).map((line) => line.amount)
+const yichang = firmCalculators('yichang')
+const amounts = (key, input) => yichang[key].run(input).map((line) => line.amount)
+
+test('未设置、未知地区和指定通用仅提供通用计算项目', () => {
+  const common = ['lawyer', 'court', 'loan']
+  assert.deepEqual(Object.keys(calculators), common)
+  for (const profile of [
+    undefined,
+    {},
+    { city: '宜昌' },
+    { province: '湖南省', city: '宜昌市' },
+    { province: '湖北', city: '宜昌', calculatorRegion: 'general' },
+    { province: '湖北', city: '宜昌', calculatorRegion: 'invalid' },
+  ]) {
+    assert.equal(calculatorRegion(profile), 'general')
+    assert.deepEqual(Object.keys(firmCalculators(calculatorRegion(profile))), common)
+  }
+})
+
+test('计算地区按省市自动匹配，也允许本所指定采用的内置标准', () => {
+  assert.equal(calculatorRegion({ province: '湖北省', city: '宜昌市' }), 'yichang')
+  assert.equal(calculatorRegion({ province: '湖北', city: ' 宜昌 ', calculatorRegion: 'auto' }), 'yichang')
+  assert.equal(calculatorRegion({ province: '湖北', city: '武汉' }), 'hubei')
+  assert.equal(calculatorRegion({ province: '湖北', city: '宜昌市', calculatorRegion: 'hubei' }), 'hubei')
+  assert.equal(calculatorRegion({ calculatorRegion: 'yichang' }), 'yichang')
+  assert.deepEqual(Object.keys(firmCalculators('hubei')), ['lawyer', 'court', 'injury', 'traffic', 'loan'])
+  assert.deepEqual(Object.keys(yichang), ['lawyer', 'court', 'arbitration', 'injury', 'traffic', 'loan'])
+})
+
+test('非湖北律所使用自定义计算参数，不混入湖北年度基数、折算档次和宜昌案件处理费', () => {
+  const custom = firmCalculators('general', {
+    '工伤赔偿': [Array(10).fill(5), Array(6).fill(6), Array(6).fill(7)],
+    '交通赔偿': [[2024, 50000]],
+    '仲裁费': [[Infinity, 2]],
+  })
+  assert.doesNotMatch(JSON.stringify(custom), /湖北|宜昌|yichang|hubei|第三十九条/)
+  const years = custom.traffic.fields.find(field => field.key === 'year')
+  assert.deepEqual(years.options.map(option => option[0]), [2024])
+  assert.equal(custom.traffic.run({ mode: 2, year: 2024, age: 80 })[0].amount, 250000)
+  assert.deepEqual(custom.injury.run({ grade: 5, base: 8000, wage: 8000, separation: 1, exitBase: 1000, factor: 75 })
+    .map(row => row.amount), [40000, 6000, 5250])
+  assert.deepEqual(custom.arbitration.run({ mode: 0, amount: 11000, baseFee: 100, handling: 80 })
+    .map(row => row.amount), [300, 80])
+  assert.equal(firmCalculators('general', { '仲裁费': [] }).arbitration, undefined)
+  assert.equal(firmCalculators('general', { '工伤赔偿': [] }).injury, undefined)
+  assert.equal(firmCalculators('general', { '交通赔偿': [] }).traffic, undefined)
+})
 
 test('财产诉讼分档、依法减半、保全封顶', () => {
   for (const [amount, fee] of [

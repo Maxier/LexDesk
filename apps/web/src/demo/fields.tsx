@@ -171,7 +171,7 @@ export function UploadField({ value = [], onChange, opinion }: { value?: string[
   )
 }
 export function Attachment({ id, title, loan }: { id: string; title: string; loan?: string }) {
-  const { live } = useDemo()
+  const { live, firmName } = useDemo()
   const [open, setOpen] = useState(false),
     [url, setUrl] = useState(''),
     [mime, setMime] = useState(''),
@@ -238,7 +238,7 @@ export function Attachment({ id, title, loan }: { id: string; title: string; loa
           )
         ) : (
           <div className="paper">
-            <small>明衡律师事务所 · 演示样本</small>
+            <small>{firmName} · 演示样本</small>
             <h2>{displayFile(id).replace(/\.pdf$/, '')}</h2>
             <p>所属业务　{title}</p>
             <p>本页用于核对材料类型、所属事项和版本。</p>
@@ -545,7 +545,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
       if (f.key==='applies') return {...f,type:'select',label:'计算工具',options:calculatorNames,required:true}
       if (f.key==='value') return {...f,type:'select',label:'使用状态',options:['启用','暂停']}
       if (f.key==='basis') return {...f,required:true}
-      if (f.key==='parameters') return {...f,tip:parameterHelp[calculatorKind]+' 留空沿用内置标准。'}
+      if (f.key==='parameters') return {...f,tip:parameterHelp[calculatorKind]+' 留空沿用本所地区的内置标准，未提供该地区标准时需填写参数。'}
     }
     if (businessType === '归档材料' && f.key === 'value')
       return {...f,label:'必交材料分类',tip:'多个分类用顿号分隔，所选案类的清单在提交归档时生效。'}

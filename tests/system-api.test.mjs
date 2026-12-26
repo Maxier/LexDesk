@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { strFromU8, unzipSync } from '../apps/web/node_modules/fflate/esm/index.mjs'
+import { strFromU8, strToU8, unzipSync, zipSync } from '../apps/web/node_modules/fflate/esm/index.mjs'
 import { login } from './session.mjs'
 
 // Only the runner's disposable firm may receive the test workflow and postings.
@@ -35,6 +35,51 @@ test('客户并发编辑合并不同字段，拒绝用旧版本覆盖同一字�
   assert.equal(saved.data.phone,'13800000001')
 })
 
+const profilePath='/api/oa/settings/firm-profile'
+const firm={name:'知微律师事务所',shortName:'知微',numberPrefix:'知微律',aidCourt:'示例区人民法院',
+  province:'浙江省',city:'杭州市',address:'示范路88号',calculatorRegion:'auto'}
+function settings(revision,values={}) {
+  const form=new FormData()
+  for (const [key,value] of Object.entries({...firm,revision,...values})) form.append(key,value)
+  return form
+}
+test('律所基础信息校验授权、模板、并发版本与全所可见性', async()=>{
+  const url=profilePath+'/templates/civil'
+  assert.equal((await reviewer.get(url)).status,403)
+  await read(await reviewer.write(profilePath,'POST',settings(0)),403)
+  await read(await applicant.write(profilePath,'POST',settings(0,{numberPrefix:'../'})),400)
+  await read(await applicant.write(profilePath,'POST',settings(0,{aidCourt:'某公司'})),400)
+  const response=await applicant.get(url+'?standard=true')
+  assert.equal(response.status,200)
+  const parts=unzipSync(new Uint8Array(await response.arrayBuffer()))
+  const doc=strFromU8(parts['word/document.xml'])
+  assert.ok(doc.includes('{{firmName}}'))
+  const upload=text=>{
+    const form=settings(0)
+    parts['word/document.xml']=strToU8(text)
+    form.append('civil',new Blob([zipSync(parts)]),'民事自定义.docx')
+    return form
+  }
+  await read(await applicant.write(profilePath,'POST',upload(doc.replace('{{body}}','缺少正文'))),400)
+  await read(await applicant.write(profilePath,'POST',upload(doc.replace('{{body}}','{{body}}{{address}}'))),400)
+  const root = parts['_rels/.rels']
+  delete parts['_rels/.rels']
+  await read(await applicant.write(profilePath,'POST',upload(doc)),400)
+  parts['_rels/.rels']=root
+  const custom=doc.replace('{{number}}','测试版式{{num</w:t></w:r><w:r><w:t>ber}}')
+  const saved=await read(await applicant.write(profilePath,'POST',upload(custom)))
+  assert.equal(saved.revision,1)
+  await read(await applicant.write(profilePath,'POST',settings(0)),409)
+  const view=await read(await reviewer.get('/api/oa/workspace'))
+  assert.equal(view.firmName,firm.name)
+  assert.equal(view.store.firmProfile.templates,undefined)
+  assert.equal(view.store.firmProfile.revision,undefined)
+  for(const [key,value] of Object.entries(firm)) assert.equal(view.store.firmProfile[key],value)
+  const current=await applicant.get(url)
+  assert.equal(current.status,200)
+  assert.equal(strFromU8(unzipSync(new Uint8Array(await current.arrayBuffer()))['word/document.xml']),custom)
+})
+
 test('受案按民、刑、行独立编号，草稿重存不换号，其他附件不能替代合同',async()=>{
   const file=new FormData()
   file.append('file',new Blob(['QA']),'委托合同.txt')
@@ -50,7 +95,7 @@ test('受案按民、刑、行独立编号，草稿重存不换号，其他附�
     const title=type+'受案编号检查'
     await write(applicant,'cases',{type:'save',kind:'intake',values:{title,type,contractFiles:key}})
     const row=(await records()).find(r=>r.title===title)
-    assert.equal(row.data.intakeNo,'（'+row.date.slice(0,4)+'）鄂三立律'+code+'代字第001号')
+    assert.equal(row.data.intakeNo,'（'+row.date.slice(0,4)+'）'+firm.numberPrefix+code+'代字第001号')
     await write(applicant,'cases',{type:'save',kind:'intake',id:row.id,original:{title},values:{title:title+'修改'}})
     assert.equal((await record(row.id)).data.intakeNo,row.data.intakeNo)
   }
@@ -67,7 +112,7 @@ test('公函两级审批、拒绝、重复终审及上传原件',async t=>{
   await read(await applicant.write(flow+'/publish','POST',{revision:draft.revision,activate:true}))
   const base={type:'案件公函',path:'历史案件',proof:'原始卷宗',oldNo:'QA-001',documentMode:'模板生成',
     party:'甲某',letterLawyer:'乙某',lawyerPhone:'13800000001',copies:'1',due:'2099-01-01',sealMode:'线下用印',
-    recipient:'宜昌市公安局',suspect:'甲某',principal:'张某',cause:'涉嫌盗窃罪',letterFormat:'刑事一般格式'}
+    recipient:'示例市公安局',suspect:'甲某',principal:'张某',cause:'涉嫌盗窃罪',letterFormat:'刑事一般格式'}
   const submit=async values=>{
     const title='开函-'+randomUUID()
     await write(applicant,'letters',{type:'save',kind:'letters',send:true,values:{...base,...values,title}})
@@ -99,9 +144,9 @@ test('公函两级审批、拒绝、重复终审及上传原件',async t=>{
     assert.equal((await record(rejected.id)).status,'已拒绝')
   })
   for (const [format,fields,number,expected] of [
-    ['民事一般格式',{recipient:'西陵区人民法院：',representedParty:'原告',plaintiff:'甲某',defendingParty:'A&B公司',cause:'合同纠纷',secondLawyer:'丙某',secondPhone:'13800000002'},'民001','甲某诉A&amp;B公司合同纠纷一案，现原告甲某委托本所乙某、丙某律师'],
+    ['民事一般格式',{recipient:'示例区人民法院：',representedParty:'原告',plaintiff:'甲某',defendingParty:'A&B公司',cause:'合同纠纷',secondLawyer:'丙某',secondPhone:'13800000002'},'民001','甲某诉A&amp;B公司合同纠纷一案，现原告甲某委托本所乙某、丙某律师'],
     ['刑事一般格式',{},'刑001','贵局受理的犯罪嫌疑人甲某涉嫌盗窃罪一案，现其家属张某委托本所乙某律师'],
-    ['法律帮助固定格式',{recipient:'宜昌市三峡坝区人民法院',secondLawyer:'隐藏律师',secondPhone:'123'},'刑002','被告人甲某涉嫌盗窃罪一案，依据贵院提供法律帮助的通知，现指派本所乙某律师'],
+    ['法律帮助固定格式',{recipient:'',secondLawyer:'隐藏律师',secondPhone:'123'},'刑002','被告人甲某涉嫌盗窃罪一案，依据贵院提供法律帮助的通知，现指派本所乙某律师'],
   ]) await t.test(format+'终审生成唯一原件并沿用公函号',async part=>{
     const request=await submit({...fields,letterFormat:format})
     assert.ok(!request.data.materials && !request.data.letterNo)
@@ -110,13 +155,17 @@ test('公函两级审批、拒绝、重复终审及上传原件',async t=>{
     const issued=await decide(request.id,'通过','终审',true)
     assert.equal((await record(request.id)).status,'待签发')
     assert.ok(!issued.issuedNo)
-    assert.equal(issued.letterNo,'鄂三立律'+number[0]+'字（'+issued.letterDate.slice(0,4)+'）第'+number.slice(1)+'号')
+    assert.equal(issued.letterNo,firm.numberPrefix+number[0]+'字（'+issued.letterDate.slice(0,4)+'）第'+number.slice(1)+'号')
+    assert.equal(issued.letterFirmName,firm.name)
+    assert.equal(issued.letterAddress,firm.address)
+    if(number==='刑002') assert.equal(issued.recipient,firm.aidCourt)
     const path='/api/oa/attachments/'+issued.materials.split('~')[1]
     const word=await applicant.get(path)
     assert.equal(word.status,200)
     const bytes=new Uint8Array(await word.arrayBuffer())
     const xml=strFromU8(unzipSync(bytes)['word/document.xml'])
-    for(const value of [issued.letterNo,issued.recipient+'：',expected,'13800000001','湖北三立律师事务所']) assert.ok(xml.includes(value),value)
+    for(const value of [issued.letterNo,issued.recipient+'：',expected,'13800000001',firm.name,firm.address]) assert.ok(xml.includes(value),value)
+    assert.equal(xml.includes('测试版式'),number==='民001')
     assert.doesNotMatch(xml,/\{\{|罪罪|隐藏律师|：：/)
     assert.equal(xml.match(/律师电话/g)?.length,number[0]==='民'?2:1)
     if (number==='刑002') await part.test('公函 Word 转 PDF 再转可编辑 Word，转换结果仅申请人可下载',async()=>{
@@ -136,10 +185,28 @@ test('公函两级审批、拒绝、重复终审及上传原件',async t=>{
       assert.equal(strFromU8(pdf.slice(0,5)),'%PDF-')
       const editable=await convert(pdf,'法律帮助.pdf')
       const content=strFromU8(unzipSync(editable)['word/document.xml']).replace(/<[^>]+>|\s/g,'')
-      for (const fragment of ['湖北三立律师事务所','法律帮助','13800000001']) assert.ok(content.includes(fragment),fragment)
+      for (const fragment of [firm.name,'法律帮助','13800000001']) assert.ok(content.includes(fragment),fragment)
     })
     await write(applicant,'letters',{type:'action',id:request.id,action:'登记签发'})
     assert.equal((await record(request.id)).data.issuedNo,issued.letterNo)
+  })
+  await t.test('更名换前缀并恢复内置模板，不改历史函件也不重置流水号',async()=>{
+    const old=(await records()).find(r=>r.kind==='letters' && r.data.letterNo?.includes('民字'))
+    const form=settings(1,{numberPrefix:'新律',name:'新名称律师事务所',address:''})
+    form.append('reset','civil')
+    await read(await applicant.write(profilePath,'POST',form))
+    const prior=await record(old.id)
+    assert.equal(prior.data.letterFirmName,firm.name)
+    assert.equal(prior.data.materials,old.data.materials)
+    assert.equal(prior.data.letterNo,old.data.letterNo)
+    const next=await submit({letterFormat:'民事一般格式',recipient:'示例法院',representedParty:'原告',plaintiff:'甲某',defendingParty:'乙某',cause:'合同纠纷'})
+    await decide(next.id,'通过','初审')
+    const data=await decide(next.id,'通过','终审')
+    assert.match(data.letterNo,/^新律民字（[0-9]{4}）第002号$/)
+    const word=await applicant.get('/api/oa/attachments/'+data.materials.split('~')[1])
+    const xml=strFromU8(unzipSync(new Uint8Array(await word.arrayBuffer()))['word/document.xml'])
+    assert.match(xml,/新名称律师事务所/)
+    assert.doesNotMatch(xml,/测试版式|送达地址|知微/)
   })
   await t.test('申请上传原件时保留原文件',async()=>{
     const file=new FormData()

@@ -55,7 +55,20 @@ export interface Row {
   data: Data
   history: History[]
 }
+export interface FirmProfile {
+  name?: string
+  shortName?: string
+  numberPrefix?: string
+  province?: string
+  city?: string
+  address?: string
+  aidCourt?: string
+  calculatorRegion?: 'auto' | 'general' | 'hubei' | 'yichang'
+  templates?: Record<string, string>
+  revision?: number
+}
 export interface Store {
+  firmProfile?: FirmProfile
   launches?: import('./applicationForm').LaunchDefinition[]
   flowRoutes?: { business: string; team: string; releaseId?:string; name?:string; version?:number; depositBranch?:boolean }[]
   version: number

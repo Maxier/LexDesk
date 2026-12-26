@@ -420,19 +420,26 @@ export function Detail({ row: r, close, timeline, ...motion }: {
     tabs.push({
       key: 'print',
       label: '文书预览',
-      children: (
+      // A custom layout or an older approval without letterhead snapshots can only
+      // be reproduced faithfully by the immutable Word attachment.
+      children: letter && (letter.letterTemplateCustom==='1' || !letter.letterFirmName) ? (
+        <Space orientation="vertical">
+          <Typography.Text>请下载审批时生成的 Word 原件查看版式并打印。</Typography.Text>
+          {letter.materials && <Attachment id={letter.materials} title={letter.materials.split('~')[0]}/>}
+        </Space>
+      ) : (
         <>
           <div className="paper" id="print-document">
             {letter ? <>
-              <h2>湖北三立律师事务所<br/>公　　函</h2>
+              <h2>{letter.letterFirmName}<br/>公　　函</h2>
               <p style={{textAlign:'right'}}>{letter.letterNo}</p>
               <p>{letter.recipient}：</p>
               <p>　　{letter.letterBody}</p>
               <p>　　特此函告</p>
-              <p style={{textAlign:'right'}}>湖北三立律师事务所<br/>{new Date(letter.letterDate).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Shanghai'})}</p>
+              <p style={{textAlign:'right'}}>{letter.letterFirmName}<br/>{new Date(letter.letterDate).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Shanghai'})}</p>
               <p>律师电话：{letter.lawyerPhone}。</p>
               {letter.secondPhone && <p>律师电话：{letter.secondPhone}。</p>}
-              <p>送达地址：宜昌市伍家岗区万达广场A座29楼。</p>
+              {letter.letterAddress && <p>送达地址：{letter.letterAddress}。</p>}
             </> : <>
             <small>{firmName}</small>
             <h2>{r.data.type || '业务公函'}</h2>

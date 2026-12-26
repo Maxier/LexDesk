@@ -26,7 +26,13 @@ test('手机开函按刑事案件带入律师和委托人，切换法律帮助�
   assert.equal(values.lawyerPhone,lawyer.data.phone)
   values.letterFormat='法律帮助固定格式'
   Object.assign(values,letterChange(s,values,'letterFormat'))
-  assert.equal(values.recipient,'宜昌市三峡坝区人民法院')
+  assert.equal(values.recipient,'')
+  s.firmProfile={aidCourt:'测试区人民法院'}
+  Object.assign(values,letterChange(s,values,'letterFormat'))
+  assert.equal(values.recipient,'测试区人民法院')
+  values.recipient='另一区人民法院'
+  Object.assign(values,letterChange(s,values,'letterFormat'))
+  assert.equal(values.recipient,'另一区人民法院')
   for (const key of ['principal','secondLawyer','secondPhone','materials','plaintiff'])
     assert.equal(letterFieldShown(key,values.letterFormat,false,true),false)
 })
@@ -34,7 +40,7 @@ test('手机开函按刑事案件带入律师和委托人，切换法律帮助�
 test('手机审批详情展示终审生成的原件和盖章件，保留提交时的正文和快照',()=>{
   const task={kind:'tasks',data:{snapshot:JSON.stringify({letterBody:'提交时正文',materials:''})}}
   const materials='公函.docx~original', stampedFile='公函.pdf~stamped'
-  const record={kind:'letters',data:{materials,stampedFile,letterNo:'鄂三立律刑字（2026）第001号',letterDate:'2026-12-18'}}
+  const record={kind:'letters',data:{materials,stampedFile,letterNo:'律刑字（2026）第001号',letterDate:'2026-12-18'}}
   const detail=submittedSource(task,record)
   assert.equal(detail.data.letterBody,'提交时正文')
   assert.equal(detail.data.letterNo,record.data.letterNo)

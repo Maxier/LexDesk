@@ -29,7 +29,7 @@ import {
   Typography,
   Upload,
 } from 'antd'
-import { calculators, configuredCalculators, type Calculator, type Line, type Values } from './calculators'
+import { calculatorRegion, firmCalculators, regionLabels, type Calculator, type Line, type Values } from './calculators'
 import { calculationParameters } from '../domain/calculationRule'
 import { day } from '../domain/format'
 import { useDemo } from '../demo/context'
@@ -333,11 +333,24 @@ function History() {
 }
 
 export default function OfficeTools() {
-  const { live,s } = useDemo()
+  const { live, s } = useDemo()
   const [active, setActive] = useState('')
   const [busy, setBusy] = useState(false)
-  const policy=s.rows.filter(r=>r.kind==='rules' && r.data.type==='办案计算' && r.data.applies===calculators[active]?.name && ['已生效','历史版本'].includes(r.status) && r.data.effective<=day()).sort((a,b)=>Number(b.data.version)-Number(a.data.version))[0]
-  const calc=policy ? configuredCalculators(policy.data.applies,calculationParameters(policy.data.applies,policy.data.parameters))[active] : calculators[active]
+  const region = calculatorRegion(s.firmProfile)
+  const today = day()
+  const policies = new Map<string, (typeof s.rows)[number]>()
+  for (const row of s.rows) {
+    const { applies, effective, version, type } = row.data
+    if (row.kind !== 'rules' || type !== '办案计算' || !['已生效', '历史版本'].includes(row.status) || effective > today) continue
+    const prior = policies.get(applies)
+    if (!prior || Number(version) > Number(prior.data.version)) policies.set(applies, row)
+  }
+  const parameters = Object.fromEntries(
+    Array.from(policies, ([name, row]) => [name, calculationParameters(name, row.data.parameters)]),
+  )
+  const calculators = firmCalculators(region, parameters)
+  const calc = calculators[active]
+  const policy = policies.get(calc?.name)
   const conversion = conversions[active as Format]
   const tile = (key: string, label: string, Icon: typeof FileWordOutlined) => (
     <button className="tool-tile" key={key} aria-label={label} onClick={() => setActive(key)}>
@@ -350,9 +363,9 @@ export default function OfficeTools() {
   )
   return (
     <div className="tools-stack">
-      <Card title="办案计算" extra={<Tag color="blue">湖北 · 宜昌</Tag>}>
+      <Card title="办案计算" extra={<Tag color="blue">{regionLabels[region]}</Tag>}>
         <div className="tool-grid">
-          {Object.entries(icons).map(([id, Icon]) => tile(id, calculators[id].name, Icon))}
+          {Object.entries(icons).map(([id, Icon]) => calculators[id] && tile(id, calculators[id].name, Icon))}
         </div>
       </Card>
       <Card title="文件转换">
@@ -362,7 +375,7 @@ export default function OfficeTools() {
         </div>
       </Card>
       <Drawer
-        open={!!active}
+        open={!!calc || !!conversion || active === 'history'}
         title={calc?.name || conversion?.title || '我的转换历史'}
         size="min(600px, 100vw)"
         onClose={() => {
@@ -375,7 +388,7 @@ export default function OfficeTools() {
       >
         {calc ? (
           <>{policy && <Alert showIcon type={policy.data.value==='暂停'?'warning':'info'} title={(policy.data.value==='暂停'?'暂停测算 · ':'')+policy.data.basis} description={'规则 V'+policy.data.version+' · 生效日 '+policy.data.effective}/>}
-          {policy?.data.value!=='暂停' && <CalculatorForm key={active+'-'+(policy?.data.version || 'builtin')} config={calc}/>}</>
+          {policy?.data.value!=='暂停' && <CalculatorForm key={region+'-'+active+'-'+(policy?.data.version || 'builtin')} config={calc}/>}</>
         ) : !live ? (
           <Alert
             type="info"

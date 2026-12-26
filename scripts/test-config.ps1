@@ -125,6 +125,10 @@ try {
         $env:LEXDESK_EXPECT_DB = 'online'
         node --test --test-concurrency=1 tests/health.test.mjs tests/auth.test.mjs tests/system-api.test.mjs
         if ($LASTEXITCODE) { throw 'System tests failed.' }
+        if ($BrowserExecutable) {
+            node --test tests/firm-profile-browser.mjs
+            if ($LASTEXITCODE) { throw 'Firm profile browser test failed.' }
+        }
         # Simulate a lost database only for this disposable API. Leave the shared DB online.
         $api.Kill()
         $api.WaitForExit()

@@ -1,0 +1,142 @@
+.firm-profile {
+  --profile-accent: var(--lex-accent, #1677ff);
+  --profile-muted: var(--lex-secondary, #607087);
+  --profile-line: var(--lex-line, #dfe5ed);
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 1320px;
+  margin-inline: auto;
+  container: profile / inline-size;
+}
+.firm-profile-grid,
+.firm-profile-stack,
+.firm-profile-area {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.firm-profile-stack {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+}
+.firm-profile .ant-card,
+.firm-profile .ant-form-item {
+  min-width: 0;
+}
+.firm-profile .ant-card-head-title .anticon {
+  color: var(--profile-accent);
+}
+.firm-profile .ant-card-body {
+  padding: 18px 20px;
+}
+.firm-profile .ant-form-item {
+  margin-bottom: 16px;
+}
+.firm-profile .ant-card-body > .ant-form-item:last-child {
+  margin-bottom: 0;
+}
+.firm-profile .ant-form-item-extra,
+.firm-profile-note,
+.firm-profile-help,
+.firm-profile-footer {
+  font-size: 13px;
+  color: var(--profile-muted);
+}
+.firm-profile .ant-form-item-extra {
+  padding-top: 6px;
+}
+.firm-profile-preview {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 18px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--profile-accent) 6%, transparent);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.firm-profile-preview span:nth-child(odd) {
+  color: var(--profile-muted);
+}
+.firm-profile-preview b,
+.firm-profile-filename .pending,
+.firm-profile-help summary {
+  color: var(--profile-accent);
+}
+.firm-profile-note {
+  margin: 0 0 4px;
+}
+.firm-profile-template,
+.firm-profile-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+.firm-profile-template {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--profile-line);
+}
+.firm-profile-filename {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 145px;
+}
+.firm-profile-filename strong {
+  font-weight: 500;
+}
+.firm-profile-filename :is(span,a) {
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.firm-profile-filename span {
+  color: var(--profile-muted);
+}
+.firm-profile-help summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-top: 12px;
+}
+.firm-profile-help div {
+  display: grid;
+  margin-top: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 6px 10px;
+}
+.firm-profile-help p {
+  margin: 10px 0 0;
+}
+.firm-profile-help code {
+  color: var(--lex-text, inherit);
+  user-select: all;
+}
+.firm-profile-footer {
+  padding-bottom: 12px;
+}
+@container profile (max-width: 795px) {
+  .firm-profile-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .firm-profile-footer .ant-space {
+    margin-inline-start: auto;
+  }
+}
+@container profile (max-width: 420px) {
+  .firm-profile .ant-card-body {
+    padding: 15px;
+  }
+  .firm-profile-area {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .firm-profile-preview {
+    gap: 6px;
+    padding: 10px;
+    font-size: 13px;
+  }
+}

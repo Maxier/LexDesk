@@ -439,18 +439,24 @@ test('受案按全所、年度、案类编号，改类重新取号，列表可�
   const c = draft('p2','刑事',''), d = draft('p2','行政','')
   const number = id => get(s,id).data.intakeNo
   assert.deepEqual([a,b,c,d].map(number), ['民代字第001','民代字第002','刑代字第001','行代字第001']
-    .map(n => '（'+year+'）鄂三立律'+n+'号'))
+    .map(n => '（'+year+'）律'+n+'号'))
   assert.ok(!get(s,a).data.caseNo)
   draft('p1','民事','',a)
-  assert.equal(number(a),'（'+year+'）鄂三立律民代字第001号')
+  assert.equal(number(a),'（'+year+'）律民代字第001号')
   draft('p1','刑事','',a)
-  assert.equal(number(a),'（'+year+'）鄂三立律刑代字第002号')
+  assert.equal(number(a),'（'+year+'）律刑代字第002号')
   draft('p1','民事','',a)
-  assert.equal(number(a),'（'+year+'）鄂三立律民代字第003号')
+  assert.equal(number(a),'（'+year+'）律民代字第003号')
   const criteria = {page:'intake',word:number(a)}
   assert.deepEqual(query(s,'p1','cases',{...criteria,intent:'list'},[]).rows.map(r=>r.id),[a])
   const result = query(s,'p1','cases',{...criteria,intent:'export'},[])
   assert.equal(result.rows[0][result.headers.indexOf('受案编号')],number(a))
+  s.firmProfile={numberPrefix:'甲律'}
+  draft('p1','民事','',a)
+  assert.equal(number(a),'（'+year+'）律民代字第003号')
+  assert.equal(number(draft('p1','民事','')),'（'+year+'）甲律民代字第004号')
+  s.firmProfile.numberPrefix='乙律'
+  assert.equal(number(draft('p1','民事','')),'（'+year+'）乙律民代字第005号')
 })
 test('intake, self-recusal, supplement, approval version snapshot and one case number', () => {
   const s = seed(),
@@ -467,7 +473,7 @@ test('intake, self-recusal, supplement, approval version snapshot and one case n
   delete v.approved
   const id = write(s, 'p2', 'intake', v)
   const number = get(s,id).data.intakeNo
-  assert.match(number, /^（\d{4}）鄂三立律民代字第\d{3}号$/)
+  assert.match(number, /^（\d{4}）律民代字第\d{3}号$/)
   assert.notEqual(number, get(s,'case0').data.intakeNo)
   assert.throws(() => send(s, 'p2', id), /合同附件/)
   v.contractFiles = '签字扫描件.pdf'
@@ -649,16 +655,24 @@ test('开函按案件选模板，退回无函号，终审后生成并保留同�
   approve(s,'p6',task)
   const data=get(s,first).data
   assert.match(data.letterBody,/贵局受理的犯罪嫌疑人甲某涉嫌盗窃罪一案，现其本人委托/)
-  assert.match(data.letterNo,/鄂三立律刑字（\d{4}）第001号/)
+  assert.match(data.letterNo,/^律刑字（\d{4}）第001号$/)
   assert.ok(!data.issuedNo)
-  const aid=write(s,'p1','letters',{...base,letterFormat:'法律帮助固定格式',recipient:'',secondLawyer:'隐藏律师',secondPhone:'123'})
+  const aidDraft={...base,letterFormat:'法律帮助固定格式',recipient:'',secondLawyer:'隐藏律师',secondPhone:'123'}
+  const missing=write(s,'p1','letters',aidDraft)
+  assert.ok(!get(s,missing).data.recipient)
+  assert.throws(()=>send(s,'p1',missing),/收件单位/)
+  s.firmProfile={aidCourt:'测试区人民法院'}
+  const aid=write(s,'p1','letters',aidDraft)
+  assert.equal(get(s,aid).data.recipient,'测试区人民法院')
   approve(s,'p6',send(s,'p1',aid))
   const approved=get(s,aid).data
-  assert.match(approved.letterNo,/刑字（\d{4}）第002号/)
+  assert.match(approved.letterNo,/^律刑字（\d{4}）第002号$/)
   assert.match(approved.letterBody,/被告人甲某.*法律帮助.*乙律师/)
   assert.ok(!approved.secondPhone && !approved.secondLawyer)
   perform(s,'p6',first,'登记签发')
   assert.equal(get(s,first).data.issuedNo,data.letterNo)
+  const manual=write(s,'p1','letters',{...aidDraft,recipient:'另一区人民法院'})
+  assert.equal(get(s,manual).data.recipient,'另一区人民法院')
 })
 test('风险代理关键词、案件类型和笔录日期容差在受案提交时生效', () => {
   const s = seed()

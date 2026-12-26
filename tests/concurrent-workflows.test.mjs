@@ -73,7 +73,7 @@ before(async () => {
 })
 
 // Prepare each user's anti-forgery token first, then launch every write without an intervening await.
-async function batch(label, prepare, winners=size, accepted=[204], blocked=[400,409]) {
+async function batch(label, prepare, winners=size, accepted=[204], blocked=[400,409], checkRejection) {
   const startFns = await Promise.all(users.map(prepare))
   const start = performance.now()
   const jobs = startFns.map(async (send,i) => {
@@ -91,7 +91,10 @@ async function batch(label, prepare, winners=size, accepted=[204], blocked=[400,
   console.log('BATCH '+JSON.stringify({label,accounts:size,spread,counts,success:success.length,median:times[4],max:times.at(-1)}))
   const errors = results.filter(r=>!accepted.includes(r.status))
   assert.equal(success.length,winners,label+' '+JSON.stringify(errors.slice(0,3)))
-  for (const failure of errors) assert.ok(blocked.includes(failure.status),JSON.stringify(failure))
+  for (const failure of errors) {
+    if (checkRejection && checkRejection(failure,success)) continue
+    assert.ok(blocked.includes(failure.status),JSON.stringify(failure))
+  }
   return success
 }
 const batchCommands = (label,module,build,winners) => batch(label,(user,i) =>
@@ -142,7 +145,7 @@ test('十个独立账号同时保存受案，同一年同一案类连续取号',
   const drafts = await Promise.all(users.map(async (u,i)=>(await rows(u)).find(r=>r.kind==='intake' && r.title===prefix+i)))
   assert.equal(new Set(drafts.map(d=>d.owner)).size,size)
   assert.deepEqual(drafts.map(d=>d.data.intakeNo).sort(),drafts.map((d,i)=>
-    '（'+d.date.slice(0,4)+'）鄂三立律民代字第'+String(i+1).padStart(3,'0')+'号'))
+    '（'+d.date.slice(0,4)+'）律民代字第'+String(i+1).padStart(3,'0')+'号'))
 })
 
 test('十名律师分别上传合同、同时送审，交叉批准后各案沿用受案编号',async()=>{
@@ -186,7 +189,7 @@ test('十人交叉办理十份开函，公函号、原件正文及签发结果�
   const issued = await locate('letters',prefix)
   assert.equal(new Set(issued.map(r=>r.data.materials)).size,size)
   assert.deepEqual(issued.map(r=>r.data.letterNo).sort(),issued.map((r,i)=>
-    '鄂三立律刑字（'+r.data.letterDate.slice(0,4)+'）第'+String(i+1).padStart(3,'0')+'号'))
+    '律刑字（'+r.data.letterDate.slice(0,4)+'）第'+String(i+1).padStart(3,'0')+'号'))
   for (const [i,r] of issued.entries()) {
     assert.equal(r.status,'待签发')
     const xml = strFromU8(unzipSync(await attachment(r.data.materials))['word/document.xml'])
@@ -336,7 +339,13 @@ test('十人对同一个开函待办同时选择通过、拒绝和退补，仅�
   const request=await sourceByTitle('letters',title)
   const task=await taskFor(users[0],request.id)
   const choices=['拒绝','退补','通过']
-  const [winner]=await batchCommands('同一待办通过拒绝退补竞争','approval',(u,i)=>action(task.id,choices[i%3]),1)
+  // All ten users can act before the race. A returned draft immediately becomes
+  // private, so later participants can lose visibility as well as editability.
+  for (const candidate of await Promise.all(users.map(u=>taskFor(u,request.id)))) assert.equal(candidate?.id,task.id)
+  const [winner]=await batch('同一待办通过拒绝退补竞争',(user,i)=>
+    user.prepareWrite(pathFor('approval'),'POST',{requestId:randomUUID(),command:action(task.id,choices[i%3])}),
+    1,[204],[400,409],(failure,[won])=>choices[won.i%3]==='退补' &&
+      failure.status===403 && JSON.parse(failure.text).message==='无权办理该任务')
   const outcome=await record(request.id)
   assert.equal(outcome.status,['已拒绝','待补正','待签发'][winner.i%3])
   assert.equal(Boolean(outcome.data.letterNo),winner.i%3===2)

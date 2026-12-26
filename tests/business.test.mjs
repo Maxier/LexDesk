@@ -151,7 +151,7 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
     },
     true,
   )
-  assert.equal(intake.data.intakeNo,'（'+intake.date.slice(0,4)+'）鄂三立律民代字第001号')
+  assert.equal(intake.data.intakeNo,'（'+intake.date.slice(0,4)+'）律民代字第001号')
   assert.ok(!intake.data.caseNo)
   assert.equal(intake.data.contractFiles,key)
   assert.equal(intake.data.otherFiles,docs)
@@ -185,7 +185,7 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   const drafts = (await Promise.all([a,b].map(async user => (await view(user)).store.rows
     .filter(row => row.kind === 'intake' && row.title.startsWith(draftPrefix))))).flat()
   assert.deepEqual(drafts.map(row => row.data.intakeNo).sort(), Array.from({length:8}, (_, i) =>
-    '（'+intake.date.slice(0,4)+'）鄂三立律民代字第00'+(i+2)+'号'))
+    '（'+intake.date.slice(0,4)+'）律民代字第00'+(i+2)+'号'))
   assert.ok(drafts.every(row => !row.data.caseNo))
   assert.equal((await b.get(filePath)).status, 200)
   await apply(a, 'cases', { type: 'check', values: { client: '另一主体', opponent: '测试委托人' } })
@@ -248,7 +248,7 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
       representedParty:'原告',plaintiff:'测试委托人',defendingParty:'另一主体',cause:'买卖合同纠纷',
       letterLawyer:'甲律师',lawyerPhone:'13800000001',
       party: '测试委托人',
-      recipient: '宜昌市西陵区人民法院',
+      recipient: '测试区人民法院',
       copies: '1',
       due: date,
     },
@@ -257,13 +257,14 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   assert.ok(!letter.data.letterNo && !letter.data.materials)
   await approval(letter)
   const approvedLetter = (await view(a)).store.rows.find(r=>r.id===letter.id)
-  assert.match(approvedLetter.data.letterNo,/鄂三立律民字（\d{4}）第\d{3,}号/)
+  assert.match(approvedLetter.data.letterNo,/^律民字（\d{4}）第\d{3,}号$/)
   assert.match(approvedLetter.data.materials,/民事一般格式\.docx~/)
   const word = await a.get('/api/oa/attachments/'+approvedLetter.data.materials.split('~')[1])
   assert.equal(word.status,200)
   const xml=strFromU8(unzipSync(new Uint8Array(await word.arrayBuffer()))['word/document.xml'])
-  for (const fragment of [approvedLetter.data.letterNo,approvedLetter.data.letterBody,'宜昌市西陵区人民法院：','律师电话：13800000001。'])
+  for (const fragment of [first.firmName,approvedLetter.data.letterNo,approvedLetter.data.letterBody,'测试区人民法院：','律师电话：13800000001。'])
     assert.ok(xml.includes(fragment),fragment)
+  assert.doesNotMatch(xml,/送达地址/)
   assert.ok(xml.includes('贵院受理的测试委托人诉另一主体买卖合同纠纷一案，现原告测试委托人委托本所甲律师担任其诉讼代理人。'))
   assert.equal(xml.match(/律师电话/g)?.length,1)
   assert.doesNotMatch(xml,/\{\{/)
@@ -454,7 +455,10 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
     },
     true,
   )
-  await approval(seal)
+  // A same-name client was deliberately added above. Both seal requests require
+  // a documented review, just like the interactive approval form.
+  const resolution={disposition:'排除同名或误判',note:'已核对本案委托人及同名客户的身份资料，确认主体不同'}
+  await approval(seal,resolution)
   await act(a, 'letters', seal, '登记签发')
 
   const contractBytes = sampleContract()
@@ -465,7 +469,7 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   }, true)
   const endpoint = '/api/oa/letters/seals/' + requestSeal.id
   assert.ok([400,403].includes((await a.get(endpoint + '/preview?page=1')).status))
-  await approval(requestSeal)
+  await approval(requestSeal,resolution)
   const queue = async () => (await expect(await a.get('/api/oa/letters/pages/issued/list?scope='+encodeURIComponent('待盖章')))).rows
   assert.ok((await queue()).some(row=>row.id===requestSeal.id))
   const preview = await a.get(endpoint + '/preview?page=2')

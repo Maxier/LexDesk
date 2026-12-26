@@ -71,12 +71,25 @@ const medicalMonths = [22, 18, 12, 10, 8, 6]
 const employmentMonths = [34, 28, 20, 16, 12, 8]
 const separation = (v: Values) => (v.grade ?? 0) >= 5 && v.separation === 1
 
-export function configuredCalculators(kind='', parameters:number[][]=[]): Record<string, Calculator> {
-  const bands=(name:string,fallback:Band[])=>kind===name && parameters.length?parameters as Band[]:fallback
-  const injury=kind==='工伤赔偿' && parameters.length?parameters:[disabilityMonths,medicalMonths,employmentMonths]
-  const yearly=new Map<number,number>([[2025,46987],[2026,49164]])
-  if (kind==='交通赔偿') for (const [year,base] of parameters) yearly.set(year,base)
-  return {
+export const regionLabels = { general: '通用', hubei: '湖北', yichang: '湖北 · 宜昌' }
+type Region = keyof typeof regionLabels
+const regionalSources = (enabled: boolean, ...links: [string, string][]) => enabled ? links : []
+
+export function calculatorRegion(profile?: { calculatorRegion?: string; province?: string; city?: string }): Region {
+  const selected = profile?.calculatorRegion || 'auto'
+  if (selected === 'hubei' || selected === 'yichang') return selected
+  if (selected !== 'auto' || !/^湖北省?$/.test(profile?.province?.trim() || '')) return 'general'
+  return /^宜昌市?$/.test(profile?.city?.trim() || '') ? 'yichang' : 'hubei'
+}
+
+export function firmCalculators(region: Region, rules: Record<string, number[][]> = {}): Record<string, Calculator> {
+  const hubei = region === 'hubei' || region === 'yichang'
+  const yichang = region === 'yichang'
+  const bands = (name: string, fallback: Band[]) => rules[name]?.length ? rules[name] as Band[] : fallback
+  const injury = rules['工伤赔偿']?.length ? rules['工伤赔偿'] : [disabilityMonths,medicalMonths,employmentMonths]
+  const yearly = new Map<number,number>(hubei ? [[2025,46987],[2026,49164]] : [])
+  for (const [year,base] of rules['交通赔偿'] || []) yearly.set(year,base)
+  const result: Record<string, Calculator> = {
   lawyer: {
     name: '律师费',
     scope: '按本所适用的收费标准和委托约定测算常规服务报价。',
@@ -169,11 +182,14 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
   },
   arbitration: {
     name: '仲裁费',
-    scope:
-      '宜昌仲裁委员会 2026 年 10 月 1 日起执行的标准，适用于一般单宗金钱请求。金融借款或担保、立案前和解、批量案件另有收费规定。',
+    scope: !yichang
+      ? '按本所设置的商事仲裁费率分段累计。请填写适用的首 1,000 元受理费及案件处理费。'
+      : rules['仲裁费']?.length
+        ? '按本所设置的费率计算受理费，起算费用、程序和处理费沿用宜昌仲裁标准。'
+        : '宜昌仲裁委员会 2026 年 10 月 1 日起执行的标准，适用于一般单宗金钱请求。金融借款或担保、立案前和解、批量案件另有收费规定。',
     resultLabel: '预计预交',
     sources: [
-      ['宜昌仲裁委员会收费办法', 'https://yczc.yichang.gov.cn/content-55598-969520-1.html'],
+      ...regionalSources(yichang, ['宜昌仲裁委员会收费办法', 'https://yczc.yichang.gov.cn/content-55598-969520-1.html']),
       [
         '劳动争议调解仲裁法（第五十三条）',
         'https://rsj.sh.gov.cn/tgjfl_17254/20200617/t0035_1388236.html',
@@ -190,7 +206,7 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
         0,
       ),
       { ...amount, label: '争议金额（元）', show: (v) => v.mode === 0 },
-      {
+      ...(yichang ? [{
         ...choice(
           'procedure',
           '适用程序',
@@ -200,13 +216,17 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
           ],
           0,
         ),
-        show: (v) => v.mode === 0 && (v.amount ?? 0) < 1000000,
-      },
+        show: (v: Values) => v.mode === 0 && (v.amount ?? 0) < 1000000,
+      }] : [
+        number('baseFee', '首 1,000 元受理费（元）', { show: (v) => v.mode === 0 }),
+        number('handling', '案件处理费（元）', { show: (v) => v.mode === 0 }),
+      ]),
     ],
     run: (v) => {
       if (v.mode === 1) return [line('劳动争议仲裁费', 0, '依法免费')]
-      const base = v.procedure === 1 ? Math.max(1000000, v.amount!) : v.amount!
-      const fee = progressive(base, 1000, 70, bands('仲裁费',arbitrationBands))
+      const base = yichang && v.procedure === 1 ? Math.max(1000000, v.amount!) : v.amount!
+      const fee = progressive(base, 1000, yichang ? 70 : v.baseFee!, bands('仲裁费',arbitrationBands))
+      if (!yichang) return [line('案件受理费', fee, '按本所分段费率'), line('案件处理费', v.handling!)]
       const handling = base < 200000 ? 500 : base < 500000 ? 1000 : Math.min(50000, round(fee * 0.1))
       return [
         line('案件受理费', fee, '计费标的 ' + base.toLocaleString('zh-CN') + ' 元'),
@@ -220,14 +240,15 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
   },
   injury: {
     name: '工伤赔偿',
-    scope:
-      '按湖北 2026 年 6 月 1 日起施行的办法测算一次性伤残待遇。月工资基数请按经办机构核定口径填写。医疗支出、停工留薪和按月待遇另计。',
+    scope: rules['工伤赔偿']?.length
+      ? '按本所设置的补助月数测算。月工资基数和离职补助折算比例请按适用标准核定。'
+      : '按湖北 2026 年 6 月 1 日起施行的办法测算一次性伤残待遇。月工资基数请按经办机构核定口径填写。医疗支出、停工留薪和按月待遇另计。',
     resultLabel: '一次性补助合计',
     sources: [
-      [
+      ...regionalSources(hubei, [
         '湖北省工伤保险实施办法（第三十九条）',
         'https://rst.hubei.gov.cn/bmdt/rsyw/202603/t20260320_5896169.shtml',
-      ],
+      ]),
       [
         '工伤保险条例（第三十五至三十七条、第六十四条）',
         'https://rsj.sh.gov.cn/tgwyxzfgwj_17255/20200617/t0035_1388264.html',
@@ -247,14 +268,14 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
           '解除或终止劳动关系待遇',
           [
             [0, '仅算一次性伤残补助金'],
-            [1, '符合第三十九条并计入两项离职补助'],
+            [1, hubei ? '符合第三十九条并计入两项离职补助' : '符合条件并计入两项离职补助'],
           ],
           0,
         ),
         show: (v) => (v.grade ?? 0) >= 5,
       },
       number('exitBase', '离职补助适用的上年度职工月平均工资（元）', { min: 0.01, show: separation }),
-      {
+      hubei ? {
         ...choice('factor', '距法定退休年龄', [
           [100, '5 年及以上'],
           [80, '4 年至不足 5 年'],
@@ -264,7 +285,7 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
           [10, '不足 1 年'],
         ]),
         show: separation,
-      },
+      } : number('factor', '就业补助折算比例（%）', { max: 100, show: separation }),
     ],
     run: (v) => {
       const grade = v.grade!,
@@ -294,12 +315,15 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
   },
   traffic: {
     name: '交通赔偿',
-    scope:
-      '湖北人身损害项目试算。结果为责任分担前列入本次计算的损失，交强险、商业险及已垫付款需另行结算。',
+    scope: !hubei
+      ? '按本所设置的年度收入基数试算人身损害项目。责任分担、保险赔付及垫付款另计。'
+      : '湖北人身损害项目试算。结果为责任分担前列入本次计算的损失，交强险、商业险及已垫付款需另行结算。',
     resultLabel: '所选项目损失合计',
     sources: [
-      ['湖北 2026 年度基础数据', 'https://tjj.hubei.gov.cn/hdjl/lxgs/202605/t20260519_5938887.shtml'],
-      ['湖北 2025 年度基础数据', 'https://sfj.xianning.gov.cn/zwdt/tzgg/202505/t20250529_3994663.shtml'],
+      ...regionalSources(hubei,
+        ['湖北 2026 年度基础数据', 'https://tjj.hubei.gov.cn/hdjl/lxgs/202605/t20260519_5938887.shtml'],
+        ['湖北 2025 年度基础数据', 'https://sfj.xianning.gov.cn/zwdt/tzgg/202505/t20250529_3994663.shtml'],
+      ),
       ['最高法关于人身损害赔偿的解释', 'https://www.court.gov.cn/zixun/xiangqing/357071.html'],
     ],
     fields: [
@@ -381,5 +405,13 @@ export function configuredCalculators(kind='', parameters:number[][]=[]): Record
     ],
   },
   }
+  if (!yichang && !rules['仲裁费']?.length) delete result.arbitration
+  if (!hubei && !rules['工伤赔偿']?.length) delete result.injury
+  if (!yearly.size) delete result.traffic
+  return result
 }
-export const calculators=configuredCalculators()
+
+export function configuredCalculators(kind = '', parameters: number[][] = []) {
+  return firmCalculators('general', { [kind]: parameters })
+}
+export const calculators = firmCalculators('general')

@@ -70,9 +70,14 @@ const LaunchPage = lazy(() => import('./LaunchPage'))
 const OfficeTools = lazy(() => import('../tools/OfficeTools'))
 const CaseTimeline = lazy(() => import('./CaseTimeline'))
 // A personal view of existing records, with no separate business or write permission.
-const pages:Record<string,string> = {...modulePages,caseTimeline:'案件时间线'}
-const groups = modules.map(g=>g.id!=='work'?g:{...g,name:'个人工作区',pages:g.pages.flatMap(item=>
-  item.key==='calendar'?[item,{key:'caseTimeline',title:pages.caseTimeline}]:[item])})
+const FirmProfilePanel = lazy(() => import('../config/FirmProfilePanel'))
+const pages:Record<string,string> = {...modulePages,caseTimeline:'案件时间线',firmProfile:'律所基础信息'}
+const groups = modules.map(g=>{
+  if (g.id === 'settings') return {...g, pages:[{key:'firmProfile',title:pages.firmProfile}, ...g.pages]}
+  if (g.id !== 'work') return g
+  return {...g,name:'个人工作区',pages:g.pages.flatMap(item=>
+    item.key==='calendar'?[item,{key:'caseTimeline',title:pages.caseTimeline}]:[item])}
+})
 const ProjectWorkspace = lazy(() => import('./ProjectWorkspace'))
 const SealLibrary = lazy(() => import('./SealLibrary'))
 const FormDesigner = lazy(() => import('../config/FormDesigner'))
@@ -206,6 +211,9 @@ function Shell({ live }: { live?: LiveSession }) {
       get(s, pid)?.status === '启用' ? get(s, pid)! : of(s, 'people').find((x) => x.status === '启用')!,
     auth = access(s, p)
   if(timelineAvailable(auth.menus))auth.menus.add('caseTimeline')
+  // This is a firm-wide identity setting. Use the same authority as account management.
+  if (live ? p.data.accountManager === '是' : allowed(s,p,'rules','配置')) auth.menus.add('firmProfile')
+  else auth.menus.delete('firmProfile')
   const [location, qs] = hash.replace(/^#/, '').split('?'),
     page = location?.split('/').filter(Boolean).at(-1) || 'home',
     query = new URLSearchParams(qs),
@@ -470,7 +478,8 @@ function Shell({ live }: { live?: LiveSession }) {
     document.title = title + ' · LesDesk'
     return () => { document.title = 'LesDesk · 律所工作台' }
   }, [title])
-  const firmName = remote?.firmName || '明衡律师事务所'
+  const firmName = s.firmProfile?.name || remote?.firmName || '明衡律师事务所'
+  const brand = s.firmProfile?.shortName || 'LesDesk'
   const horizon = material === 'horizon'
   return (
     <DemoContext.Provider
@@ -503,11 +512,11 @@ function Shell({ live }: { live?: LiveSession }) {
         menu={{ locale: false }}
         menuItemRender={(item, dom) => <a href={'#' + item.path} aria-current={item.path === path(page) ? 'page' : undefined}>{dom}</a>}
         menuHeaderRender={logo => (
-          <button className="nav-brand" aria-label="LesDesk 工作台" onClick={() => {
+          <button className="nav-brand" aria-label={brand+' 工作台'} title={firmName} onClick={() => {
             if (mobile) setMenuCollapsed(true)
             go('home')
           }}>
-            {horizon ? <span aria-hidden="true" className="hz-mark" /> : logo}<span>LesDesk</span>
+            {horizon ? <span aria-hidden="true" className="hz-mark" /> : logo}<span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{brand}</span>
           </button>
         )}
         breadcrumbRender={false}
@@ -608,6 +617,8 @@ function Shell({ live }: { live?: LiveSession }) {
                   title="当前岗位无权访问"
                   extra={<Button onClick={() => go('home')}>返回工作台</Button>}
                 />
+              ) : page === 'firmProfile' ? (
+                <FirmProfilePanel />
               ) : live && page === 'people' && p.data.accountManager === '是' ? (
                 <PeoplePanel
                   embedded

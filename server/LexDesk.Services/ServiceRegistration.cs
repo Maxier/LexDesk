@@ -11,6 +11,7 @@ public static class ServiceRegistration
     public static IServiceCollection AddLexDeskServices(this IServiceCollection services)
     {
         services.AddScoped<ConfigurationAccess>();
+        services.AddScoped<IFirmProfileService, FirmProfileService>();
         services.AddScoped<IAccountService, AccountService>();
         services.AddScoped<IRoleService, RoleService>();
         services.AddScoped<IPersonnelService, PersonnelService>();

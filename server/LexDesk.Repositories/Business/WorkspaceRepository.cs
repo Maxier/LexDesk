@@ -52,7 +52,9 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
                 FROM wf_intake_steps(@firm,body->'data'->>'instanceId')),'[]'::jsonb)::text)) END
               ORDER BY body->>'date' DESC,id DESC) FROM oa_workspace_record WHERE firm_id=@firm),'[]')::text,
           coalesce((SELECT jsonb_agg(event_id) FROM oa_inbox WHERE firm_id=@firm),'[]')::text,pg_current_snapshot()::text,
-          ARRAY(SELECT message_id FROM oa_personal_read WHERE firm_id=@firm AND actor=@reader)
+          ARRAY(SELECT message_id FROM oa_personal_read WHERE firm_id=@firm AND actor=@reader),
+          (f.profile || jsonb_build_object('name',f.name,'revision',f.profile_version,
+             'templates',coalesce((SELECT jsonb_object_agg(template,filename) FROM oa_letter_template WHERE firm_id=f.id),'{}')))::text
         FROM law_firm f CROSS JOIN directory d LEFT JOIN oa_workspace w ON w.firm_id=f.id WHERE f.id=@firm
         """;
 
@@ -74,7 +76,8 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         cmd.Parameters.AddWithValue("firm", firm);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ApplicationFault(FaultKind.NotFound, "律所不存在");
-        var store = new JsonObject { ["version"] = 1, ["serial"] = r.GetInt32(2), ["rows"] = JsonNode.Parse(r.GetString(3)) };
+        var store = new JsonObject { ["version"] = 1, ["serial"] = r.GetInt32(2), ["rows"] = JsonNode.Parse(r.GetString(3)),
+            ["firmProfile"] = JsonNode.Parse(r.GetString(7)) };
         if (actor is Guid user)
         {
             var reads=r.GetFieldValue<string[]>(6).ToHashSet();
@@ -97,9 +100,9 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
     {
         await using var cmd = source.CreateCommand("""
             SELECT jsonb_build_object('id','config-'||a.id,'kind',CASE split_part(a.action,'.',1)
-                WHEN 'personnel' THEN 'people' WHEN 'role' THEN 'roles' WHEN 'form' THEN 'forms' ELSE 'flows' END,
-                'title',coalesce(a.after_values->>'姓名',a.before_values->>'姓名',a.after_values->>'表单',p.display_name,r.name,t.name,a.target_id::text),
-                'status',CASE a.action WHEN 'personnel.delete' THEN '删除人员' WHEN 'personnel.save' THEN '保存人员'
+                WHEN 'firm' THEN 'firmProfile' WHEN 'personnel' THEN 'people' WHEN 'role' THEN 'roles' WHEN 'form' THEN 'forms' ELSE 'flows' END,
+                'title',coalesce(a.after_values->>'律所全称',a.after_values->>'姓名',a.before_values->>'姓名',a.after_values->>'表单',p.display_name,r.name,t.name,a.target_id::text),
+                'status',CASE a.action WHEN 'firm.save' THEN '保存律所基础信息' WHEN 'personnel.delete' THEN '删除人员' WHEN 'personnel.save' THEN '保存人员'
                 WHEN 'role.save' THEN '保存角色' WHEN 'role.delete' THEN '删除角色' WHEN 'form.delete' THEN '删除表单' WHEN 'flow.delete' THEN '删除流程' WHEN 'form.save' THEN '保存表单' WHEN 'form.publish' THEN '发布表单' WHEN 'flow.publish' THEN '发布流程' ELSE '保存流程' END,
                 'date',(a.recorded_at AT TIME ZONE 'Asia/Hong_Kong')::date,'owner',a.actor_id,'caseId','','team','','history','[]'::jsonb,
                 'data',jsonb_build_object('source',a.target_id,'type','系统设置','at',to_char(a.recorded_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI:SS'),

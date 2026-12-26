@@ -133,14 +133,18 @@ export function assignDemoIntakeNumber(s: Store, r: Row) {
   const code = intakeCodes[r.data.type]
   delete r.data.intakeNo
   if (!code) return
-  const prefix = '（' + r.date.slice(0, 4) + '）鄂三立律' + code + '字第'
+  const year = '（' + r.date.slice(0, 4) + '）'
+  const prefix = year + (s.firmProfile?.numberPrefix || '律') + code + '字第'
   const counters = s.intakeSerials ||= {}
-  let n = counters[prefix] || 0
+  const key = year + code
+  // Earlier local workspaces used the printed prefix as the sequence key.
+  let n = counters[key] ?? Math.max(0,...Object.entries(counters)
+    .filter(([k])=>k.startsWith(year) && k.endsWith(code+'字第')).map(([,v])=>v))
   const taken = new Set(s.rows.filter(x => x.kind === 'intake').flatMap(x => [x.data.intakeNo, x.data.caseNo]))
   do {
     r.data.intakeNo = prefix + String(++n).padStart(3, '0') + '号'
   } while (taken.has(r.data.intakeNo))
-  counters[prefix] = n
+  counters[key] = n
 }
 export function archiveCompletionDay(r: Row) {
   if (r.data.archivedDay) return r.data.archivedDay
@@ -1207,7 +1211,13 @@ export function review(s: Store, p: Row, t: Row, action: string, inputs: Data) {
   if (src.kind==='letters' && src.data.letterBody) {
     const series=src.data.letterFormat===civilLetter ? '民' : '刑'
     src.data.letterDate=day()
-    src.data.letterNo=nextNumber(s,'letterNo','鄂三立律'+series+'字（'+day().slice(0,4)+'）第','号',3)
+    const suffix = series+'字（'+src.data.letterDate.slice(0,4)+'）第'
+    const pattern = new RegExp(suffix+'([0-9]{3,})号$')
+    const highest = s.rows.filter(r=>r.kind==='letters').reduce((max,r) =>
+      Math.max(max,Number(pattern.exec(r.data.letterNo || r.data.issuedNo || '')?.[1] || 0)),0)
+    src.data.letterNo=(s.firmProfile?.numberPrefix || '律')+suffix+String(highest+1).padStart(3,'0')+'号'
+    src.data.letterFirmName=s.firmProfile?.name || '明衡律师事务所'
+    src.data.letterAddress=s.firmProfile?.address || ''
   }
   src.status =
     (

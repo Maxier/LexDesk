@@ -37,6 +37,7 @@ import { auditRows } from './model'
 
 import { mergeEdit } from './editBase'
 import { intakeFiles } from './intakeForm'
+import { defaultLetterRecipient } from './officeLetter'
 import { privateDraft } from './model'
 import { bindBusinessAnswers, launchApplication, visibleLaunches, type FormInput } from './applicationForm'
 
@@ -235,8 +236,10 @@ export function view(s: Store, id: string, delivered: string[]) {
     return Object.entries(processNames).some(([key,business])=>business===route.business && a.menus.has(key) &&
       (!route.team || teamIds.includes(route.team) || pageScope(s,p,key,'编辑').all))
   })
+  const firmProfile = s.firmProfile && p.data.accountManager !== '是'
+    ? { ...s.firmProfile, templates: undefined, revision: undefined } : s.firmProfile
   if (a.menus.size === 1 && !a.menus.has('directory'))
-    return { ...s, launches, flowRoutes, rows: [p, ...of(s, 'roles').filter((r) => list(p.data.roles).includes(r.id))] }
+    return { ...s, firmProfile, launches, flowRoutes, rows: [p, ...of(s, 'roles').filter((r) => list(p.data.roles).includes(r.id))] }
   const exceptions = new Set(
     projected(s, p, 'exceptions')
       .filter((t) => {
@@ -269,6 +272,7 @@ export function view(s: Store, id: string, delivered: string[]) {
   const reviewVersions = new Set([...sources].map(id=>get(s,id)).filter(r=>r?.kind==='office').map(r=>r!.data.reviewVersion).filter(Boolean))
   return {
     ...s,
+    firmProfile,
     launches,
     flowRoutes,
     rows: s.rows.flatMap((r) => {
@@ -418,6 +422,10 @@ function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordI
         const linked = get(s, rid)
         check(linked && linked.kind === refs[f.type] && canSee(s, p, linked), '引用的记录不可用')
       }
+  }
+  if (kind === 'letters') {
+    const court = defaultLetterRecipient(s,v)
+    if (court) v = { ...v, recipient:court }
   }
   if (kind !== 'intake')
     for (const f of spec.fields) if (f.required) check(v[f.key]?.trim(), '请填写' + f.label)
@@ -658,6 +666,7 @@ export function query(source: Store, id: string, module: string, q: Data, delive
       rows:totals.map(r=>[r.key,r.count,r.closed,r.closed?+(r.days/r.closed).toFixed(1):'',r.hours,...(finance?[r.received/100]:[])])}
   }
   const audit = page === 'audit' ? [...auditRows(scoped,p),...auditRows(s,p,s.rows.filter(r=>r.status==='已删除')),...(configAudit || []).filter(r =>
+    (r.kind==='firmProfile' && p.data.accountManager==='是') ||
     access(s,p).menus.has(r.kind) || list(p.data.roles).includes('auditrole'))]
     .sort((a,b) => b.data.at.localeCompare(a.data.at)) : undefined
   if (q.intent === 'list' || q.intent === 'export') {

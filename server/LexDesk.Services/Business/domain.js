@@ -39,7 +39,6 @@ var Workspace = (() => {
   var criminalLetter = "刑事一般格式";
   var aidLetter = "法律帮助固定格式";
   var letterFormats = [civilLetter, criminalLetter, aidLetter];
-  var aidCourt = "宜昌市三峡坝区人民法院";
   var civilFields = ["plaintiff", "defendingParty", "representedParty"];
   var additionalLawyer = ["secondLawyer", "secondPhone"];
   var templateFields = ["letterFormat", "cause", "suspect", "principal", "letterLawyer", "lawyerPhone", ...civilFields, ...additionalLawyer];
@@ -78,6 +77,10 @@ var Workspace = (() => {
       defendingParty: ""
     };
   }
+  function defaultLetterRecipient(s, values, format = values.letterFormat) {
+    if (values.documentMode === "上传原件" || format !== aidLetter || values.recipient?.trim()) return;
+    if (formatsForLetter(values.type).includes(format)) return s.firmProfile?.aidCourt || void 0;
+  }
   function prepareLetter(s, c, d) {
     const formats = formatsForLetter(d.type, c?.data.type);
     const upload = d.documentMode === "上传原件";
@@ -87,7 +90,8 @@ var Workspace = (() => {
       d.letterFormat ||= c ? formats[0] : "";
       for (const key of ["letterLawyer", "lawyerPhone", "cause", "party", "suspect", "principal"])
         d[key] ??= defaults[key];
-      if (d.letterFormat === aidLetter) d.recipient ||= aidCourt;
+      const court = defaultLetterRecipient(s, d);
+      if (court) d.recipient = court;
       d.materials = "";
     }
     for (const key of templateFields)
@@ -975,14 +979,16 @@ var Workspace = (() => {
     const code = intakeCodes[r.data.type];
     delete r.data.intakeNo;
     if (!code) return;
-    const prefix = "（" + r.date.slice(0, 4) + "）鄂三立律" + code + "字第";
+    const year = "（" + r.date.slice(0, 4) + "）";
+    const prefix = year + (s.firmProfile?.numberPrefix || "律") + code + "字第";
     const counters = s.intakeSerials ||= {};
-    let n = counters[prefix] || 0;
+    const key = year + code;
+    let n = counters[key] ?? Math.max(0, ...Object.entries(counters).filter(([k]) => k.startsWith(year) && k.endsWith(code + "字第")).map(([, v]) => v));
     const taken = new Set(s.rows.filter((x) => x.kind === "intake").flatMap((x) => [x.data.intakeNo, x.data.caseNo]));
     do {
       r.data.intakeNo = prefix + String(++n).padStart(3, "0") + "号";
     } while (taken.has(r.data.intakeNo));
-    counters[prefix] = n;
+    counters[key] = n;
   }
   function archiveCompletionDay(r) {
     if (r.data.archivedDay) return r.data.archivedDay;
@@ -1959,7 +1965,12 @@ var Workspace = (() => {
     if (src.kind === "letters" && src.data.letterBody) {
       const series = src.data.letterFormat === civilLetter ? "民" : "刑";
       src.data.letterDate = day();
-      src.data.letterNo = nextNumber(s, "letterNo", "鄂三立律" + series + "字（" + day().slice(0, 4) + "）第", "号", 3);
+      const suffix = series + "字（" + src.data.letterDate.slice(0, 4) + "）第";
+      const pattern = new RegExp(suffix + "([0-9]{3,})号$");
+      const highest = s.rows.filter((r) => r.kind === "letters").reduce((max, r) => Math.max(max, Number(pattern.exec(r.data.letterNo || r.data.issuedNo || "")?.[1] || 0)), 0);
+      src.data.letterNo = (s.firmProfile?.numberPrefix || "律") + suffix + String(highest + 1).padStart(3, "0") + "号";
+      src.data.letterFirmName = s.firmProfile?.name || "明衡律师事务所";
+      src.data.letterAddress = s.firmProfile?.address || "";
     }
     src.status = {
       intake: "办理中",
@@ -4200,8 +4211,9 @@ var Workspace = (() => {
       if (route.business.startsWith("custom:")) return visibleFlows.has(route.business);
       return Object.entries(processNames).some(([key, business]) => business === route.business && a.menus.has(key) && (!route.team || teamIds.includes(route.team) || pageScope(s, p, key, "编辑").all));
     });
+    const firmProfile = s.firmProfile && p.data.accountManager !== "是" ? { ...s.firmProfile, templates: void 0, revision: void 0 } : s.firmProfile;
     if (a.menus.size === 1 && !a.menus.has("directory"))
-      return { ...s, launches, flowRoutes, rows: [p, ...of(s, "roles").filter((r) => list(p.data.roles).includes(r.id))] };
+      return { ...s, firmProfile, launches, flowRoutes, rows: [p, ...of(s, "roles").filter((r) => list(p.data.roles).includes(r.id))] };
     const exceptions = new Set(
       projected(s, p, "exceptions").filter((t2) => {
         const source = get(s, t2.data.source);
@@ -4227,6 +4239,7 @@ var Workspace = (() => {
     const reviewVersions = new Set([...sources2].map((id2) => get(s, id2)).filter((r) => r?.kind === "office").map((r) => r.data.reviewVersion).filter(Boolean));
     return {
       ...s,
+      firmProfile,
       launches,
       flowRoutes,
       rows: s.rows.flatMap((r) => {
@@ -4367,6 +4380,10 @@ var Workspace = (() => {
           const linked = get(s, rid);
           check(linked && linked.kind === refs[f.type] && canSee(s, p, linked), "引用的记录不可用");
         }
+    }
+    if (kind === "letters") {
+      const court = defaultLetterRecipient(s, v);
+      if (court) v = { ...v, recipient: court };
     }
     if (kind !== "intake") {
       for (const f of spec.fields) if (f.required) check(v[f.key]?.trim(), "请填写" + f.label);
@@ -4587,7 +4604,7 @@ var Workspace = (() => {
         rows: totals.map((r) => [r.key, r.count, r.closed, r.closed ? +(r.days / r.closed).toFixed(1) : "", r.hours, ...finance ? [r.received / 100] : []])
       };
     }
-    const audit = page === "audit" ? [...auditRows(scoped, p), ...auditRows(s, p, s.rows.filter((r) => r.status === "已删除")), ...(configAudit || []).filter((r) => access(s, p).menus.has(r.kind) || list(p.data.roles).includes("auditrole"))].sort((a, b) => b.data.at.localeCompare(a.data.at)) : void 0;
+    const audit = page === "audit" ? [...auditRows(scoped, p), ...auditRows(s, p, s.rows.filter((r) => r.status === "已删除")), ...(configAudit || []).filter((r) => r.kind === "firmProfile" && p.data.accountManager === "是" || access(s, p).menus.has(r.kind) || list(p.data.roles).includes("auditrole"))].sort((a, b) => b.data.at.localeCompare(a.data.at)) : void 0;
     if (q.intent === "list" || q.intent === "export") {
       const rows = filterLedger(scoped, p, page, audit || ledgerRows(page === "deposits" ? s : scoped, p, page, q.fund === "归档保证金" ? "归档保证金" : "公函押金"), page === "office" && q.format === "summary" ? { ...q, type: "工作日志" } : q);
       if (page === "cases") for (const c of rows) {

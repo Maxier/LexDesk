@@ -34,7 +34,7 @@ test('手机受案校验必传合同，独立上传其他附件，电脑通过�
   await ui.pcApprove(desk, title)
   const result = await f.wait('intake', title, '办理中')
   assert.equal(result.data.caseNo, pending.data.intakeNo)
-  assert.match(result.data.caseNo, /鄂三立律民代字第001号$/)
+  assert.match(result.data.caseNo, /^（\d{4}）律民代字第001号$/)
 })
 
 async function issue(title, party, format) {
@@ -268,6 +268,7 @@ test('十人手机抢同一份意见书，只有胜出者触发盖章', async ()
 test('五个手机和五个电脑同时抢办法律帮助公函，只生成一份 Word', async () => {
   const title = '跨端抢办'
   await ui.letter(phone, title, '法律帮助被告人', '法律帮助固定格式')
+  await ui.fill(phone, { recipient: '测试区人民法院' })
   await submit('letters', title)
   await ui.mixedReview(h, await team(), title)
   await issue(title, '法律帮助被告人', '法律帮助固定格式')
@@ -280,7 +281,7 @@ test('十个手机账号独立上传受案材料、同时取号并互审，十�
   assert.equal(new Set(rows.map((row) => row.data.caseNo)).size, 10)
   for (const [i, row] of rows.entries()) {
     assert.equal(row.data.intakeNo, row.data.caseNo)
-    assert.match(row.data.caseNo, /鄂三立律民代字第\d{3}号$/)
+    assert.match(row.data.caseNo, /^（\d{4}）律民代字第\d{3}号$/)
     assert.ok(row.data.contractFiles.startsWith('服务委托' + i + '.pdf~'))
     assert.ok(row.data.otherFiles.startsWith('其他材料' + i + '.pdf~'))
   }
