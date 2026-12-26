@@ -39,7 +39,7 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
           if (menu.key === 'office') {
             // Open the fixture via the normal filter rather than relying on its position in the first eight rows.
             await page.getByRole('radio',{name:'外勤',exact:true}).press('Space')
-            await page.getByRole('radio',{name:'外勤',exact:true,checked:true}).waitFor()
+            await page.getByRole('radio',{name:'外勤',exact:true,checked:true}).waitFor({state:'attached'})
           }
           const application = menu.key === 'office' ? links.filter({hasText:'外勤申请'})
             : menu.key==='deposits' ? links.filter({hasText:'合同履行争议'}).first() : links.first()
