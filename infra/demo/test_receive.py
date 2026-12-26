@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import receive as app
@@ -40,6 +41,71 @@ class ReleaseTests(unittest.TestCase):
             app.receive(io.BytesIO(b'damaged'), self.archive, DIGEST)
         with patch.object(app, 'MAX_ARCHIVE', 1), self.assertRaises(ValueError):
             app.receive(io.BytesIO(b'large'), self.root / 'overflow', DIGEST)
+
+    def test_legacy_stream_still_checks_digest(self):
+        payload = b'\x1f\x8btest'
+        app.fetch(io.BufferedReader(io.BytesIO(payload)), self.archive, hashlib.sha256(payload).hexdigest())
+        self.assertEqual(self.archive.read_bytes(), payload)
+
+    def request(self, data, url=None):
+        url = url or 'https://productionresultssa12.blob.core.windows.net/actions-results/a/b/artifacts/c.zip?sig=test'
+        line = f'pull {hashlib.sha256(data).hexdigest()} {len(data)} {url}\n'.encode()
+        return io.BufferedReader(io.BytesIO(line))
+
+    def test_reject_bad_origin_or_oversized_request_before_connecting(self):
+        valid = 'productionresultssa12.blob.core.windows.net'
+        bad = ('http://' + valid, 'https://evil.' + valid, 'https://' + valid + '@example.com',
+               'https://' + valid + ':8443', 'https://127.0.0.1', 'https://' + valid + '/other')
+        with patch.object(app, 'download') as download:
+            for base in bad:
+                with self.subTest(base=base), self.assertRaises(ValueError):
+                    app.fetch(self.request(b'x', base + '/actions-results/a/artifacts/c.zip?sig=x'), self.archive, DIGEST)
+            with patch.object(app, 'MAX_ARCHIVE', 1), self.assertRaises(ValueError):
+                app.fetch(self.request(b'xx'), self.archive, DIGEST)
+            download.assert_not_called()
+
+    def test_pull_verifies_both_archives(self):
+        raw = io.BytesIO()
+        payload = b'compressed app'
+        with zipfile.ZipFile(raw, 'w') as z:
+            z.writestr('demo-linux-x64.tar.gz', payload)
+            z.writestr('mp-weixin.zip', b'unused')
+        data = raw.getvalue()
+        with patch.object(app, 'download', side_effect=lambda *args: args[-1].write_bytes(data)):
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                app.fetch(self.request(b'x' * len(data)), self.archive, DIGEST)
+            self.assertFalse(self.archive.exists())
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                app.fetch(self.request(data), self.root / 'bad', DIGEST)
+            app.fetch(self.request(data), self.archive, hashlib.sha256(payload).hexdigest())
+        self.assertEqual(self.archive.read_bytes(), payload)
+        self.assertFalse((self.root / 'mp-weixin.zip').exists())
+
+    def test_retry_failed_range_and_preserve_order(self):
+        data = b'abcdefghijklmn'
+        seen = []
+        def part(host, path, start, end, size):
+            seen.append(start)
+            if start == 4 and seen.count(4) == 1:
+                raise TimeoutError()
+            return data[start:end+1]
+        with (patch.object(app, 'PART_SIZE', 4), patch.object(app, 'read_part', side_effect=part),
+              patch.object(app.time, 'sleep')):
+            app.download('host', '/x', len(data), self.archive)
+        self.assertEqual(self.archive.read_bytes(), data)
+        self.assertEqual(sorted(seen), [0, 4, 4, 8, 12])
+
+    def test_no_redirect_invalid_range_or_truncation(self):
+        with patch.object(app, 'HTTPSConnection') as connect:
+            response = connect.return_value.getresponse.return_value
+            for status, header, body in ((302, None, b''), (200, None, b'xx'),
+                                         (206, 'bytes 2-3/4', b'xx'), (206, 'bytes 0-1/4', b'x')):
+                response.status = status
+                response.getheader.return_value = header
+                response.read.return_value = body
+                with self.subTest(status=status), self.assertRaises(OSError):
+                    app.read_part('host', '/x', 0, 1, 4)
+        self.assertEqual(connect.call_count, 4)
 
     def archive_release(self, extra=None):
         files = {name: b'example' for name in app.REQUIRED}

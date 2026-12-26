@@ -118,6 +118,9 @@ jobs:
       github.repository == 'Maxier/LexDesk' && github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' && vars.DEMO_AUTODEPLOY == 'true'
     environment: tencent-demo
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: tencent-demo
       cancel-in-progress: false
@@ -135,8 +138,9 @@ jobs:
           sha256sum -c SHA256SUMS
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           [[ "$head" == "$GITHUB_SHA" ]] || { echo 'Superseded main revision. Refusing deployment.'; exit 1; }
-      - name: Send the verified archive to the restricted receiver
+      - name: Request a verified artifact pull over restricted SSH
         env:
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_KEY: ${{ secrets.DEMO_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEMO_KNOWN_HOSTS }}
           DEMO_HOST: ${{ vars.DEMO_HOST }}
@@ -150,9 +154,22 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > "$keys/hosts"
           unset DEPLOY_KEY KNOWN_HOSTS
           digest=$(sha256sum demo-linux-x64.tar.gz | cut -d' ' -f1)
-          ssh -T -i "$keys/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+          # Resolve only this run's release. Request a fresh URL on each deployment retry.
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-$GITHUB_SHA" |
+            jq -er --arg name "release-$GITHUB_SHA" '
+              [.artifacts[] | select(.name == $name and .expired == false)] | select(length == 1) |
+              .[0] | [.id, .size_in_bytes, .digest] | @tsv')
+          read -r id bytes outer <<< "$metadata"
+          [[ "$id" =~ ^[0-9]+$ && "$bytes" =~ ^[1-9][0-9]{0,8}$ && "$outer" =~ ^sha256:[a-f0-9]{64}$ ]]
+          url=$(curl -q --proto '=https' -fsS --retry 2 --max-time 20 -o /dev/null -w '%{redirect_url}' \
+            -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip")
+          unset GH_TOKEN
+          [[ "$url" == https://* && "$url" != *$'\n'* && "$url" != *$'\r'* ]]
+          printf '::add-mask::%s\n' "$url"
+          printf 'pull %s %s %s\n' "${outer#sha256:}" "$bytes" "$url" |
+            ssh -T -i "$keys/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
             -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$keys/hosts" \
-            "ubuntu@$DEMO_HOST" "deploy $GITHUB_SHA $digest" < demo-linux-x64.tar.gz
+            "ubuntu@$DEMO_HOST" "deploy $GITHUB_SHA $digest"
       - name: Verify public HTTPS and revision
         env:
           DEMO_HOST: ${{ vars.DEMO_HOST }}

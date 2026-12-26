@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Root-owned, forced SSH command for the existing lexdesk-demo Compose project only."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 
 ROOT = Path('/opt/lexdesk-demo')
 STATE = Path('/var/lib/lexdesk-demo-deploy')
@@ -24,6 +27,7 @@ REQUIRED = ('api/LexDesk.Api.dll', 'web/index.html', 'mobile/index.html',
             'document-converter/converter.py')
 # Upgrading the host runtimes or the bootstrap SQL requires a separately reviewed installation.
 RUNTIME_HASH = '2dfc93b8d55bb1e5ed2c342387ba2a9153f22f76ea388fb4046d2d0b92d2f1da'
+PART_SIZE = 1024**2
 MAX_ARCHIVE = 256 * 1024**2
 MAX_EXPANDED = 768 * 1024**2
 MARKER = '# Managed by lexdesk-demo-deploy\n'
@@ -48,6 +52,83 @@ def receive(stream, archive, expected):
             out.write(chunk)
     if digest.hexdigest() != expected:
         raise ValueError('Archive checksum mismatch')
+
+
+def read_part(host, path, start, end, size):
+    # Deliberately do not follow redirects or send a GitHub token to the blob host.
+    conn = HTTPSConnection(host, timeout=25)
+    try:
+        conn.request('GET', path, headers={'Range': f'bytes={start}-{end}'})
+        response = conn.getresponse()
+        if (response.status != 206 or
+                response.getheader('Content-Range') != f'bytes {start}-{end}/{size}'):
+            raise OSError(f'Unexpected artifact range response (HTTP {response.status})')
+        data = response.read(end - start + 2)
+        if len(data) != end - start + 1:
+            raise OSError('Truncated artifact range')
+        return data
+    finally:
+        conn.close()
+
+
+def download(host, path, size, target):
+    with target.open('xb') as out:
+        out.truncate(size)
+
+    def transfer(start):
+        end = min(start + PART_SIZE, size) - 1
+        for attempt in range(4):
+            try:
+                data = read_part(host, path, start, end, size)
+                break
+            except (OSError, HTTPException) as exc:
+                if attempt == 3:
+                    # HTTP exceptions can contain the signed URL.
+                    raise RuntimeError(f'Artifact download failed at byte {start} ({type(exc).__name__})') from None
+                time.sleep(2**attempt)
+        with target.open('r+b') as out:
+            out.seek(start)
+            out.write(data)
+
+    pool = ThreadPoolExecutor(max_workers=8)
+    try:
+        for _ in pool.map(transfer, range(0, size, PART_SIZE)):
+            pass
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def fetch(stream, archive, expected):
+    if not stream.peek(1).startswith(b'p'):
+        return receive(stream, archive, expected)
+    # The signed URL is transient and must never be put in logs, files or process arguments.
+    match = re.fullmatch(
+        rb'pull ([0-9a-f]{64}) ([1-9][0-9]{0,8}) https://(productionresultssa[0-9]+\.blob\.core\.windows\.net)'
+        rb'(/actions-results/[a-zA-Z0-9_/-]+/artifacts/[a-zA-Z0-9_-]+\.zip\?[!-~]+)\n',
+        stream.readline(4096))
+    if not match:
+        raise ValueError('Invalid GitHub artifact request')
+    digest, length, host, path = (field.decode('ascii') for field in match.groups())
+    if int(length) > MAX_ARCHIVE or '#' in path:
+        raise ValueError('Invalid artifact size or path')
+    bundle = archive.with_suffix('.zip')
+    try:
+        download(host, path, int(length), bundle)
+        with bundle.open('rb') as source:
+            if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
+                raise ValueError('GitHub artifact checksum mismatch')
+        with zipfile.ZipFile(bundle) as z:
+            entries = [entry for entry in z.infolist() if entry.filename == 'demo-linux-x64.tar.gz']
+            if len(entries) != 1 or not 0 < entries[0].file_size <= MAX_ARCHIVE:
+                raise ValueError('Unexpected application package in artifact')
+            with z.open(entries[0]) as source:
+                receive(source, archive, expected)
+    finally:
+        bundle.unlink(missing_ok=True)
+
+
+def transfer_timeout(signum, frame):
+    raise TimeoutError('Artifact transfer timed out')
 
 
 def unpack(archive, dest, sha):
@@ -188,9 +269,13 @@ def main():
         release = folder / 'app'
         release.mkdir()
         try:
-            signal.alarm(360)
-            receive(sys.stdin.buffer, archive, digest)
-            signal.alarm(0)
+            signal.signal(signal.SIGALRM, transfer_timeout)
+            signal.alarm(540)
+            try:
+                fetch(sys.stdin.buffer, archive, digest)
+            finally:
+                signal.alarm(0)
+            print('Verified application archive', flush=True)
             unpack(archive, release, sha)
             archive.unlink()
         except BaseException:
