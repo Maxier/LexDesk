@@ -28,7 +28,7 @@ test('puzzle dialog verifies on release, supports retry, and resumes the pending
     const previous = await image.getAttribute('src')
     const track = await range.boundingBox()
     const rejected = page.waitForResponse(r => r.url().endsWith('/puzzle/verify'))
-    await page.mouse.click(track.x + 4, track.y + track.height / 2)
+    await range.click({ position: { x: 4, y: track.height / 2 } })
     assert.equal((await rejected).status(), 403)
     await dialog.getByText(/验证失败/).waitFor()
     await page.waitForFunction(src => {

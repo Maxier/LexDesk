@@ -1,22 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js'
+import { startWebTest } from './web-test-server.mjs'
 import { chromium } from '../apps/web/node_modules/playwright-core/index.mjs'
 import { checkOpinionLedgerAccess } from './opinion-ledger-access.mjs'
 import { login } from './session.mjs'
 import { randomUUID } from 'node:crypto'
 
 test('逐页打开工作区，验证项目、用印签发、流程设计及发布', async () => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL('../apps/web/', import.meta.url)),
-    configFile: false,
-    server: { host: '127.0.0.1', port: 0, proxy: { '/api': process.env.LEXDESK_URL } },
-    logLevel: 'error',
-    esbuild: { jsx: 'automatic' },
-  })
-  await vite.listen()
-  const base = 'http://127.0.0.1:' + vite.httpServer.address().port
+  const { vite, catalog, base } = await startWebTest('business')
   const browser = await chromium.launch({ executablePath: process.env.LEXDESK_BROWSER, headless: true })
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
@@ -27,7 +18,7 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
     await page.getByLabel('密码', { exact: true }).fill(process.env.LEXDESK_CONFIG_TEST_A)
     await page.getByRole('button', { name: /登\s*录/ }).click()
     await page.getByText('函件与用印', { exact: true }).first().waitFor()
-    const { groups, processNames } = await vite.ssrLoadModule('/src/domain/catalog.ts')
+    const { groups, processNames } = catalog
     const visited=new Set()
     for (const group of groups) {
       for (const menu of group.pages) {

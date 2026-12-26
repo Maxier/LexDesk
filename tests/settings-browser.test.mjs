@@ -1,22 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js'
+import { startWebTest } from './web-test-server.mjs'
 import { chromium } from '../apps/web/node_modules/playwright-core/index.mjs'
 import { fillWorkbook } from './ledger-workbook.mjs'
 import { checkLegacyPersonnel } from './personnel-role-compat.mjs'
 import { checkLargeRoleMembership } from './role-member-picker.mjs'
 
 test('人员、角色、移动权限预览、客户保存和历史台账导入后刷新核对', async () => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL('../apps/web/', import.meta.url)),
-    configFile: false,
-    server: { host: '127.0.0.1', port: 0, proxy: { '/api': process.env.LEXDESK_URL } },
-    logLevel: 'error',
-    esbuild: { jsx: 'automatic' },
-  })
-  await vite.listen()
-  const base = 'http://127.0.0.1:' + vite.httpServer.address().port
+  const { vite, catalog, base } = await startWebTest('settings')
   const browser = await chromium.launch({ executablePath: process.env.LEXDESK_BROWSER, headless: true })
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
@@ -27,7 +18,7 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     await page.getByLabel('密码', { exact: true }).fill(process.env.LEXDESK_CONFIG_TEST_A)
     await page.getByRole('button', { name: /登\s*录/ }).click()
     await page.getByText('函件与用印', { exact: true }).first().waitFor()
-    const { groups }=await vite.ssrLoadModule('/src/domain/catalog.ts')
+    const { groups } = catalog
     await page.goto(base + '/#/settings/people')
     await page.getByLabel('搜索人员').fill('lawyer.b')
     await page.getByRole('button', { name: '编辑 演示律师乙' }).waitFor()
@@ -55,7 +46,12 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     await roleForm.getByRole('checkbox', {name:'编辑', exact:true}).check()
     await roleForm.getByRole('checkbox', {name:'导出', exact:true}).check()
     await roleForm.getByRole('checkbox', {name:'我的工作台', exact:true}).check()
-    await roleForm.getByRole('checkbox', {name:'我的工作台 · 导出'}).uncheck()
+    // The form re-renders its page rows when the validation hint disappears.
+    // Wait for the inherited value, then verify the override before moving on.
+    const workExport = { name: '我的工作台 · 导出', exact: true }
+    await roleForm.getByRole('checkbox', { ...workExport, checked: true }).press('Space')
+    await roleForm.getByRole('checkbox', { ...workExport, checked: false }).waitFor()
+    await roleForm.getByRole('button', { name: '恢复我的工作台的默认操作' }).waitFor()
     await roleForm.getByRole('checkbox', {name:'受案申请', exact:true}).check()
     const pageRows = dialog => dialog.getByRole('table',{name:'页面与操作授权'}).locator('tbody tr')
     await roleForm.getByText('已授权（2）',{exact:true}).click()
@@ -88,6 +84,7 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     await resetOperations.click()
     // The reset button is removed on the render that drops the per-page override.
     await resetOperations.waitFor({state:'detached'})
+    await roleEdit.getByRole('checkbox', { ...workExport, checked: true }).waitFor()
     assert.equal(await roleEdit.getByRole('checkbox',{name:'我的工作台 · 导出'}).isChecked(),true)
     await roleEdit.getByRole('button', {name:/保\s*存/}).click()
     await roleEdit.waitFor({state:'hidden'})

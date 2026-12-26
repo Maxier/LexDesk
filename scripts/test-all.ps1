@@ -59,13 +59,14 @@ function Invoke-TestStage([string]$Name, [scriptblock]$Action) {
 
 Push-Location $root
 $old = @{}
-foreach ($name in 'CHROME_BIN','LEXDESK_MOBILE_DIST','UNI_OUTPUT_DIR') {
+foreach ($name in 'CHROME_BIN','LEXDESK_WEB_DIST','LEXDESK_MOBILE_DIST','UNI_OUTPUT_DIR') {
     $old[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
     New-Item -ItemType Directory -Path $report | Out-Null
     Write-Host "Reports in $report"
     $env:CHROME_BIN = $browser
+    $env:LEXDESK_WEB_DIST = Join-Path $root '.local/qa-web'
     $env:LEXDESK_MOBILE_DIST = Join-Path $root '.local/qa-h5'
     $compose = @('compose','--env-file','.local/postgres.env','-f','infra/compose.yaml')
     if (!$Quick -and !$UseBuiltImages) {
@@ -75,7 +76,7 @@ try {
     Invoke-TestStage unit {
         node --test tests/pro-demo.test.mjs tests/single-firm.test.mjs tests/office-calculators.test.mjs tests/dictionaries.test.mjs tests/approval-journey.test.mjs tests/case-timeline.test.mjs apps/mobile/tests/*.test.mjs
     }
-    Invoke-TestStage web { & $npm --prefix apps/web run build -- --outDir "$root/.local/qa-web" --emptyOutDir }
+    Invoke-TestStage web { & $npm --prefix apps/web run build -- --outDir $env:LEXDESK_WEB_DIST --emptyOutDir }
     Invoke-TestStage h5 {
         $env:UNI_OUTPUT_DIR = $env:LEXDESK_MOBILE_DIST
         & $npm --prefix apps/mobile run build:h5
@@ -106,9 +107,9 @@ try {
 
     # Each suite has a private API address, database, storage bucket and build directory.
     # Use separate processes to isolate environment variables, including temporary passwords.
-    'business','system','config','opinions','forms','concurrency' | ForEach-Object -Parallel {
+    'business','system','config','opinions','forms' | ForEach-Object -Parallel {
         $name = $_
-        $flags = @{business='-CoreOnly'; system='-System'; opinions='-Opinions'; forms='-FormsOnly'; concurrency='-Concurrency'}
+        $flags = @{business='-CoreOnly'; system='-System'; opinions='-Opinions'; forms='-FormsOnly'}
         $arguments = @('-NoProfile','-File',"$using:root/scripts/test-config.ps1",'-UseBuiltImages','-SharedServicesReady','-BrowserExecutable',$using:browser)
         if ($flags[$name]) { $arguments += $flags[$name] }
         $start = Get-Date
@@ -118,7 +119,11 @@ try {
     } -ThrottleLimit 2 | ForEach-Object {
         Save-StageResult $_.name $_.code $_.start $_.end
     }
-    # Keep the mobile stamp burst separate from the other suites using the same converter.
+    # The converter has one slot. Keep both ten-user bursts intact, but run them
+    # independently of each other and of the suites checking individual requests.
+    Invoke-TestStage concurrency {
+        & $shell -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -SharedServicesReady -Concurrency -BrowserExecutable $browser
+    }
     Invoke-TestStage mobile {
         & $shell -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -SharedServicesReady -Mobile -BrowserExecutable $browser
     }
