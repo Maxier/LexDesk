@@ -14,8 +14,8 @@ import { branchLabel, diagram, edge, FlowRoles, kindLabel, nodeTypes, serialize,
 
 type Template = { id: string; name: string; revision: number; published: number; dirty: boolean; intakeVersion?: number; business?: string; originId?: string; teams?: string; activeVersion?: number }
 export type FlowCatalog = { flows: Template[]; roles: RoleOption[]; builtInBusinesses: string[] }
-export type FlowTarget = { kind: 'existing'; id: string } | { kind: 'new'; business: string; name?: string; tiered?: boolean; initial?: {name:string;graph:Graph} }
-type Draft = Template & { graph: Graph }
+export type FlowTarget = { kind: 'existing'; id: string; draft: Promise<FlowDraft> } | { kind: 'new'; business: string; name?: string; tiered?: boolean; initial?: {name:string;graph:Graph} }
+export type FlowDraft = Template & { graph: Graph }
 type Highlight = { nodeIds: string[]; edgeIds: string[] }
 const fitOptions = { padding: 0.15, maxZoom: 1.1 }
 const canvasOptions = { hideAttribution: true }
@@ -81,8 +81,8 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
     setHighlight(undefined)
   }
 
-  async function open(id: string) {
-    const { graph, ...info } = await configApi<Draft>('flows/' + id)
+  async function open(id: string, draft?: Promise<FlowDraft>) {
+    const { graph, ...info } = await (draft ?? configApi<FlowDraft>('flows/' + id))
     display(info, graph)
   }
 
@@ -98,7 +98,7 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
     void action(async () => {
       if (workspace) {
         if (workspace.target.kind === 'new') create(workspace.target.tiered)
-        else await open(workspace.target.id)
+        else await open(workspace.target.id, workspace.target.draft)
         return
       }
       const data = await configApi<FlowCatalog>('flows')

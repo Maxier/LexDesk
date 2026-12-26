@@ -1,0 +1,77 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { connectWorkspace } from '../../../../web/src/domain/realtime'
+import { checkReload, watchReleases } from '../../../../web/src/domain/release'
+
+const props = defineProps<{ paused: boolean; sync: (allowed: () => boolean) => Promise<void> }>()
+const revision = ref<string | null>(null)
+const checking = ref(false)
+const lifetime = new AbortController()
+let stopHub: (() => void) | undefined
+let stopRelease: (() => void) | undefined
+let queued = false, running = false, failures = 0
+let timer: number | undefined
+
+const ready = () => !lifetime.signal.aborted && !props.paused && !document.hidden && navigator.onLine
+function flush() {
+  if (!queued || running || timer !== undefined || !ready()) return
+  timer = window.setTimeout(async () => {
+    timer = undefined
+    if (!ready()) return
+    running = true
+    queued = false
+    try {
+      await props.sync(ready)
+      failures = 0
+      if (!ready()) queued = true
+    } catch {
+      if (++failures <= 3) queued = true
+    } finally {
+      running = false
+      flush()
+    }
+  }, failures ? 1000 * 2 ** (failures - 1) : 100)
+}
+
+watch(() => props.paused, flush)
+onMounted(() => {
+  stopRelease = watchReleases(value => { revision.value = value })
+  stopHub = connectWorkspace({
+    onReleaseChanged: () => window.dispatchEvent(new Event('lexdesk:release-check')),
+    onWorkspaceChanged: () => { queued = true; failures = 0; flush() },
+  })
+  document.addEventListener('visibilitychange', flush)
+})
+onUnmounted(() => {
+  lifetime.abort()
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange', flush)
+  stopHub?.()
+  stopRelease?.()
+})
+
+async function refresh() {
+  if (!ready() || checking.value) return
+  checking.value = true
+  const state = await checkReload(lifetime.signal)
+  checking.value = false
+  if (!ready() || !revision.value) return
+  if (state === 'ready') window.location.reload()
+  else if (state === 'current') revision.value = null
+  else uni.showToast({ title: '暂时无法检查版本，请稍后重试', icon: 'none' })
+}
+</script>
+
+<template>
+  <view v-if="revision && !paused" class="oa-card release-tip" role="status">
+    <text>工作台已更新</text>
+    <button class="plain" :disabled="checking" @tap="revision=null">稍后</button>
+    <button class="primary" :disabled="checking" @tap="refresh">立即刷新</button>
+  </view>
+</template>
+
+<style scoped>
+.release-tip { position:fixed; top:calc(env(safe-area-inset-top, 0px) + 48px); right:12px; max-width:calc(100% - 24px); z-index:80; display:flex; align-items:center; gap:6px; padding:8px 10px 8px 16px; box-sizing:border-box; border-radius:18px; box-shadow:0 6px 28px rgba(12,31,61,.16); }
+.release-tip text { font-size:15px; font-weight:600; }
+.release-tip button { font-size:14px; line-height:36px; padding:0 10px; border-radius:14px; }
+</style>

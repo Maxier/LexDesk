@@ -50,6 +50,8 @@ import { setupProgress } from '../domain/firmSetup'
 import { DemoContext } from './context'
 import './demo.css'
 import { AppearanceProvider, ThemeMenu, useAppearance } from '../Appearance'
+import ReleaseNotice from '../ReleaseNotice'
+import { useWorkspaceEvents } from '../useWorkspaceEvents'
 import { WorkspaceAccountMenu, WorkspaceToolbar, WorkspaceSkipLink, WorkspaceStart } from '../WorkspaceToolbar'
 import { OverlayPresence } from '../interaction'
 import { DesignerLayout } from '../config/DesignerToolbar'
@@ -57,7 +59,7 @@ import '../config/settings.css'
 import type { EditorState } from './fields'
 import { Home } from './Home'
 import { HorizonNav } from './HorizonNav'
-import { access, allowed, canSee, get, label, of, recordNumber, UnstaffedApproval } from './model'
+import { access, allowed, canSee, get, label, of, projected, recordNumber, UnstaffedApproval } from './model'
 import { intakeFiles } from '../domain/intakeForm'
 import { noticeRows } from './presentation'
 import { seed } from './seed'
@@ -177,10 +179,13 @@ function Shell({ live }: { live?: LiveSession }) {
   const searchField = useRef<InputRef>(null)
   const resultList = useRef<HTMLDivElement>(null)
   const writing = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
+  const manualRefresh = useRef(0)
   const mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
   const pending = useRef<{ signature: string; id: string } | undefined>(undefined)
   async function refresh() {
+    manualRefresh.current++
     const updated = await fetchWorkspace()
     setRemote(updated)
     setStore(updated.store)
@@ -255,31 +260,34 @@ function Shell({ live }: { live?: LiveSession }) {
       window.removeEventListener('keydown', shortcut)
     }
   }, [])
-  useEffect(() => {
-    if (!live || editor || action) return
-    let active = true
-    async function poll() {
-      if (document.hidden || writing.current) return
-      try {
-        const update = await fetchWorkspace()
-        if (active && !writing.current && JSON.stringify(update) !== JSON.stringify(remote)) {
-          setRemote(update)
-          setStore(update.store)
-        }
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 401) window.location.reload()
+  useWorkspaceEvents(live?.id, !!editor || !!action || editingLayout || submitting, async signal => {
+    const revision = manualRefresh.current
+    try {
+      const update = await fetchWorkspace(signal)
+      if (signal.aborted || writing.current || revision !== manualRefresh.current ||
+        JSON.stringify(update) === JSON.stringify(remote)) return
+      const next = get(update.store, pid)
+      if (!next || next.status !== '启用') {
+        window.location.reload()
+        return
       }
+      // Show one generic hint, without putting case details in a popup.
+      const oldTasks = new Set(projected(s, p, 'pending').map(row => row.id))
+      const oldMessages = new Set(noticeRows(s, p).map(row => row.id))
+      const menus = access(update.store, next).menus
+      const newTasks = menus.has('pending') && projected(update.store, next, 'pending').some(row => !oldTasks.has(row.id))
+      const newMessages = menus.has('messages') && noticeRows(update.store, next).some(row =>
+        !oldMessages.has(row.id) && !list(row.data.readers).includes(pid))
+      setRemote(update)
+      setStore(update.store)
+      if (newTasks || newMessages)
+        void message.info({ key: 'workspace-news', content: newTasks ? '你有新的待审批事项' : '你有新的未读消息' })
+    } catch (e) {
+      if (signal.aborted) return
+      if (e instanceof ApiError && e.status === 401) window.location.reload()
+      else throw e
     }
-    window.addEventListener('focus',poll)
-    window.addEventListener('hashchange',poll)
-    document.addEventListener('visibilitychange',poll)
-    return () => {
-      active = false
-      window.removeEventListener('focus',poll)
-      window.removeEventListener('hashchange',poll)
-      document.removeEventListener('visibilitychange',poll)
-    }
-  }, [live, editor, action, detail, remote])
+  })
   function go(key: string, params?: Data) {
     if (dirtyFlow.current && !window.confirm('放弃尚未保存的更改？')) return
     window.location.hash = path(key, params)
@@ -303,6 +311,7 @@ function Shell({ live }: { live?: LiveSession }) {
     if (live && remote) {
       if (writing.current) return false
       writing.current = true
+      setSubmitting(true)
       try {
         const recordKind = get(s, command.id || '')?.kind
         const moduleFor = (kind?: string) => groups.find((g) => g.pages.some((q) => q.key === kind))?.id
@@ -351,6 +360,7 @@ function Shell({ live }: { live?: LiveSession }) {
         return false
       } finally {
         writing.current = false
+        setSubmitting(false)
       }
     }
     try {
@@ -377,6 +387,7 @@ function Shell({ live }: { live?: LiveSession }) {
     if (!live || (cached && cached.status === r.status && cached.history.length === r.history.length)) return s
     const location = window.location.hash
     try {
+      manualRefresh.current++
       const updated = await fetchWorkspace()
       if (window.location.hash !== location) return
       setRemote(updated)
@@ -490,6 +501,7 @@ function Shell({ live }: { live?: LiveSession }) {
       value={{ firmName, live: !!live, s, p, page, query, go, open, edit, act, commit, refresh }}
     >
       <WorkspaceSkipLink />
+      <ReleaseNotice writing={writing} />
       <ProLayout
         className="lex-workbench"
         title="LesDesk"
@@ -663,10 +675,10 @@ function Shell({ live }: { live?: LiveSession }) {
                 <DictionaryPanel />
               ) : page === 'forms' ? (
                 live && live.permissions.some(p => ['flows.edit','flows.publish'].includes(p))
-                  ? <FormDesigner permissions={live.permissions} dirtyRef={dirtyFlow} store={s}/>
+                  ? <FormDesigner key={live.id} permissions={live.permissions} dirtyRef={dirtyFlow} store={s}/>
                   : <Result status="403" title="表单设计需要流程配置授权" />
               ) : live && page === 'flows' ? (
-                <FlowCatalogPage permissions={live.permissions} dirtyRef={dirtyFlow} />
+                <FlowCatalogPage key={live.id} permissions={live.permissions} dirtyRef={dirtyFlow} />
               ) : page === 'launch' ? (
                 <LaunchPage key={hash}/>
               ) : page === 'permissions' ? (

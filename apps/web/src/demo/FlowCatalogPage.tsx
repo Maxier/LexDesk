@@ -5,9 +5,9 @@ import { DeleteButton } from './DeleteButton'
 import { DownloadOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { ProTable, type ProColumns } from '@ant-design/pro-components'
 import { Alert, App, Button, Form, Input, Radio, Select, Space, Tag } from 'antd'
-import { useEffect, useState, type RefObject } from 'react'
-import FlowPanel, { type FlowCatalog, type FlowTarget } from '../config/FlowPanel'
-import FlowDetails, { type FlowEdition } from '../config/FlowDetails'
+import { lazy, useEffect, useMemo, useState, type RefObject } from 'react'
+import type { FlowCatalog, FlowTarget, FlowDraft } from '../config/FlowPanel'
+import FlowDetails, { createFlowReader, type FlowEdition } from '../config/FlowDetails'
 import { configApi, problem } from '../config/api'
 import { list, processNames, specs, type Row } from './catalog'
 import { useDemo } from './context'
@@ -16,6 +16,9 @@ import { access, allowed, label, projected } from './model'
 import { businessDiagram } from '../config/businessDiagram'
 import { buttons } from '../domain/operations'
 
+const loadEditor = () => import('../config/FlowPanel')
+const FlowPanel = lazy(loadEditor)
+function prepareEditor() { void loadEditor().catch(() => {}) }
 const customBusiness = '自定义申请'
 
 type CatalogRow = {
@@ -36,6 +39,7 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
   const canDesign = permissions.includes('flows.edit')
   const canReadGraphs = canDesign || permissions.includes('flows.publish')
   const [catalog, setCatalog] = useState<FlowCatalog>({ flows: [], roles: [], builtInBusinesses: [] })
+  const reader = useMemo(createFlowReader, [catalog, s, p.id, canReadGraphs])
   const [target, setTarget] = useState<FlowTarget>()
   const [loading, setLoading] = useState(canReadGraphs)
   const [error, setError] = useState('')
@@ -91,6 +95,11 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
 
   const detailRoles = catalog.roles.length ? catalog.roles : s.rows.filter(r => r.kind === 'roles')
     .map(r => ({id:r.id, businessKey:r.id, name:r.title}))
+  function prepareDetails(row: CatalogRow) {
+    if (!row.graph || !canReadGraphs) return
+    const version = row.graphActive || (!row.draft && !row.active ? row.version : 0)
+    if (version) void reader.flows.load('flows/' + row.id + '/versions/' + version).catch(() => {})
+  }
   function showDetails(row: CatalogRow) {
     const editions: FlowEdition[] = []
     const original = row.graph ? row.source : row.template
@@ -105,10 +114,17 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
       if (row.version && row.version !== row.graphActive)
         editions.push({label:'已发布 V' + row.version,path:path + '/versions/' + row.version})
     }
+    prepareDetails(row)
     setDetails({business:row.business, editions})
   }
   function design(row: CatalogRow) {
-    if (row.graph) setTarget({kind: 'existing', id: row.id})
+    if (row.graph) {
+      // Start the current draft and editor module in parallel. Let FlowPanel
+      // display any error, even if the request settles before the module loads.
+      const draft = configApi<FlowDraft>('flows/' + row.id)
+      void draft.catch(() => {})
+      setTarget({kind: 'existing', id: row.id, draft})
+    }
     else if (canDesign && !row.historical) setTarget({kind:'new',business:row.business,
       initial:{name:row.name,graph:businessDiagram(row.template,catalog.roles)}})
   }
@@ -118,7 +134,8 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
   }
   const columns: ProColumns<CatalogRow>[] = [
     { title: '流程名称', dataIndex: 'name', render: (_, r) =>
-      <button className="record-link" onClick={() => showDetails(r)}>{r.name}</button> },
+      <button className="record-link" onPointerEnter={() => prepareDetails(r)} onFocus={() => prepareDetails(r)}
+        onClick={() => showDetails(r)}>{r.name}</button> },
     { title: '适用业务', dataIndex: 'business', width: 110 },
     { title: '流程类型', key: 'type', width: 105, render: (_, r) => r.business === customBusiness ? '自定义' : '系统内置' },
     { title: '适用团队', dataIndex: 'teams', ellipsis: true },
@@ -131,8 +148,10 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
     </Space> },
     { title: '操作', key: 'actions', width: 190, render: (_, r) => <Space size={4} wrap>
         {(r.graph || (canDesign && !r.historical)) && <Button type="link" size="small"
-          disabled={loading || !!error} onClick={() => design(r)}>{canDesign ? '设计流程' : '查看流程'}</Button>}
-        <Button type="link" size="small" onClick={() => showDetails(r)}>详情</Button>
+          disabled={loading || !!error} onPointerEnter={prepareEditor} onFocus={prepareEditor}
+          onClick={() => design(r)}>{canDesign ? '设计流程' : '查看流程'}</Button>}
+        <Button type="link" size="small" onPointerEnter={() => prepareDetails(r)} onFocus={() => prepareDetails(r)}
+          onClick={() => showDetails(r)}>详情</Button>
         {r.graph && canDesign && ((!r.version && !catalog.flows.find(f=>f.id===r.id)?.originId) || permissions.includes('flows.publish')) && <DeleteButton name={r.name} description={r.active ? '删除后将停止从此流程发起新申请，已发起的审批保留原版本。' : undefined}
           remove={async ()=>{
             const item=catalog.flows.find(f=>f.id===r.id)!
@@ -191,6 +210,6 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
         </Form.Item>
       </Form>}]}/>
     </RecordDrawer>
-    {details && <FlowDetails {...details} roles={detailRoles} teamNames={teamNames} close={() => setDetails(undefined)}/>}
+    {details && <FlowDetails {...details} reader={reader} roles={detailRoles} teamNames={teamNames} close={() => setDetails(undefined)}/>}
   </>
 }

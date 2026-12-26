@@ -15,7 +15,7 @@ after(()=>browser.close())
 async function serve(dir) {
   const server=await preview({
     root:resolve(dir),configFile:false,logLevel:'error',build:{outDir:resolve(dir)},
-    preview:{host:'127.0.0.1',port:0,proxy:{'/api':api}},
+    preview:{host:'127.0.0.1',port:0,proxy:{'/api':{target:api, ws:true}}},
   })
   after(()=>server.close())
   return 'http://127.0.0.1:'+server.httpServer.address().port

@@ -31,8 +31,8 @@ export async function csrf() {
   if (!response.ok) throw Error('获取请求凭据失败')
   return (await response.json()).token as string
 }
-export async function fetchWorkspace(): Promise<LiveView> {
-  return (await request('workspace')).json()
+export async function fetchWorkspace(signal?: AbortSignal): Promise<LiveView> {
+  return (await request('workspace', { signal })).json()
 }
 export async function postCommand(module: string, requestId: string, command: Command) {
   const response=await request(module + '/commands', {

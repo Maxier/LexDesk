@@ -126,9 +126,34 @@ internal sealed partial class WorkspaceRepository
         return new(reader.GetString(0),reader.GetInt32(1),steps,reader.GetString(4));
     }
 
-    public async Task<JsonObject> ProgressAsync(Guid firm, string instance, string[] visibleRecords, CancellationToken ct)
+    public async Task<JsonObject> ProgressAsync(Guid firm, string instance, Func<WorkspaceSnapshot, Task<string[]>> visible, CancellationToken ct)
     {
         await using var db = await source.OpenConnectionAsync(ct);
+        // Resolve visibility and history against one database snapshot, including
+        // concurrent changes of candidate, team, or approval round.
+        await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        // A case or its parent project may be confidential. Keep both case links
+        // and sibling tasks for the source, without hydrating unrelated ledgers.
+        await using var scope = new NpgsqlCommand("""
+            SELECT array_remove(ARRAY[i.task_id,i.source_id,d.case_id,p.id,p.case_id],NULL)
+                || ARRAY(SELECT t.id FROM oa_approval_task t WHERE t.firm_id=i.firm_id AND t.source=i.source_id)
+            FROM wf_intake_instance i
+            JOIN oa_domain_document d ON (d.firm_id,d.id)=(i.firm_id,i.source_id)
+            LEFT JOIN oa_project p ON p.firm_id=i.firm_id AND p.id=d.data->>'projectId'
+            WHERE i.firm_id=@firm AND i.instance_id=@instance
+            """,db);
+        scope.Parameters.AddWithValue("firm",firm);
+        scope.Parameters.AddWithValue("instance",instance);
+        if (await scope.ExecuteScalarAsync(ct) is not string[] ids)
+            throw new ApplicationFault(FaultKind.NotFound,"找不到可查看的审批记录");
+        var snapshot = await Read(db,firm,ct,kinds:["people","departments","roles"],ids:ids);
+        var visibleRecords = await visible(snapshot);
+        // A pending or already handled task elsewhere can grant an approval menu
+        // to a user with no explicit menu grant. Check the full policy on a miss.
+        if (visibleRecords.Length == 0)
+            visibleRecords = await visible(await Read(db,firm,ct));
+        if (visibleRecords.Length == 0)
+            throw new ApplicationFault(FaultKind.NotFound,"找不到可查看的审批记录");
         await using var cmd = new NpgsqlCommand("""
             SELECT i.release_id,t.body::text,c.body::text,jsonb_build_object(
               'state',i.state,'current',i.node_id,'activities',i.activity_path,

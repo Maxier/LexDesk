@@ -162,15 +162,17 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
             JsonNode.Parse(Run(snapshot, actor.Id, "execute", payload, module))!.AsObject(), ct);
     }
 
-    public async Task<JsonObject> ProgressAsync(Account actor, string instance, CancellationToken ct)
+    public Task<JsonObject> ProgressAsync(Account actor, string instance, CancellationToken ct)
     {
-        var view = await ReadAsync(actor, ct);
-        var visibleRecords = view.Store.GetProperty("rows").EnumerateArray().Where(row =>
-                row.GetProperty("data").TryGetProperty("instanceId", out var id) && id.GetString() == instance)
-            .Select(row => row.GetProperty("id").GetString()!).ToArray();
-        if (visibleRecords.Length == 0)
-            throw new ApplicationFault(FaultKind.NotFound, "找不到可查看的审批记录");
-        return await repository.ProgressAsync(actor.FirmId, instance, visibleRecords, ct);
+        return repository.ProgressAsync(actor.FirmId, instance, async snapshot =>
+        {
+            // Keep the same domain policy as the workspace. In particular, a former
+            // reviewer may see a historical task whose instanceId has been removed.
+            var view = await ProjectAsync(snapshot, actor, "view", snapshot.Delivered);
+            return view.GetProperty("rows").EnumerateArray().Where(row =>
+                    row.GetProperty("data").TryGetProperty("instanceId", out var id) && id.GetString() == instance)
+                .Select(row => row.GetProperty("id").GetString()!).ToArray();
+        }, ct);
     }
 
     public Task<CommandProgress> CommandAsync(Account actor, Guid id, CancellationToken ct) =>

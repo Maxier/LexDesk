@@ -4,15 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 sha=$(git rev-parse --verify HEAD)
 [[ $sha == "$GITHUB_SHA" ]]
-stage=$(mktemp -d "$PWD/.local/demo.XXXXXXXX")
+stage=$(mktemp -d "$PWD/.local/lexdesk.XXXXXXXX")
 out="$PWD/.local/release"
 mkdir "$out"
 test -s .local/qa-web/index.html
 test -s .local/qa-mp/app.json
 cp -r .local/qa-web "$stage/web"
-printf '{"commit":"%s"}\n' "$sha" > "$stage/web/version.json"
+node scripts/stamp-web-release.mjs "$stage/web" "$sha"
 UNI_OUTPUT_DIR="$stage/mobile" npm --prefix apps/mobile run build:h5 -- --base /mobile/
 grep -q 'src="/mobile/assets/' "$stage/mobile/index.html"
+node scripts/stamp-web-release.mjs "$stage/mobile" "$sha"
 dotnet publish server/LexDesk.Api/LexDesk.Api.csproj -c Release -r linux-x64 --self-contained false \
     -p:UseAppHost=false -p:DebugSymbols=false -p:DebugType=None -o "$stage/api"
 test -s "$stage/api/LexDesk.Api.dll"

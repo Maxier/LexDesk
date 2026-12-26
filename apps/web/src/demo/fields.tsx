@@ -238,6 +238,8 @@ export function Attachment({ id, title, loan }: { id: string; title: string; loa
           ) : (
             <p>读取附件中…</p>
           )
+        ) : live ? (
+          <Empty description="未关联可预览的原件" />
         ) : (
           <div className="paper">
             <small>{firmName} · 演示样本</small>

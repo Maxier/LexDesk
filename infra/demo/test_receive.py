@@ -29,6 +29,20 @@ class ReleaseTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
+    def test_lexdesk_project_path_and_database_guard(self):
+        self.assertEqual(app.PROJECT, 'lexdesk')
+        self.assertEqual(app.STATE, Path('/var/lib/lexdesk-deploy'))
+        self.assertEqual(app.MARKER, '# Managed by lexdesk-deploy\n')
+        ready = subprocess.CompletedProcess([], 0, stdout=b'current-id')
+        with (patch.object(app.subprocess, 'run', return_value=ready) as run,
+              patch.object(app.subprocess, 'check_output', return_value=b'different-id') as inspect,
+              self.assertRaisesRegex(RuntimeError, 'Unexpected.*database')):
+            app.deploy(self.release, SHA)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][:4], ['docker', 'compose', '--project-name', 'lexdesk'])
+            self.assertNotIn('stop', call.args[0])
+        self.assertEqual(inspect.call_args.args[0][-1], 'lexdesk-database-1')
+
     def test_accept_only_complete_deploy_commands(self):
         command = f'deploy {SHA} {DIGEST}'
         self.assertEqual(app.parse_command(command), (SHA, DIGEST))

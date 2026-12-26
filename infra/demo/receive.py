@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Root-owned, forced SSH command for the existing lexdesk-demo Compose project only."""
+"""Root-owned, forced SSH command for the LexDesk Compose project only."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.client import HTTPException, HTTPSConnection
@@ -16,8 +16,10 @@ import tempfile
 import time
 import zipfile
 
-ROOT = Path('/opt/lexdesk-demo')
-STATE = Path('/var/lib/lexdesk-demo-deploy')
+# Pinned at installation, never accepted from the SSH command or a release archive.
+PROJECT = 'lexdesk'
+ROOT = Path('/opt') / PROJECT
+STATE = Path('/var/lib') / (PROJECT + '-deploy')
 OVERRIDE = ROOT / 'compose.override.yaml'
 WORKERS = ('intake-flow', 'form-designer', 'document-converter')
 APPS = ('api', 'web', 'mobile', *WORKERS)
@@ -30,7 +32,7 @@ RUNTIME_HASH = '2dfc93b8d55bb1e5ed2c342387ba2a9153f22f76ea388fb4046d2d0b92d2f1da
 PART_SIZE = 1024**2
 MAX_ARCHIVE = 256 * 1024**2
 MAX_EXPANDED = 768 * 1024**2
-MARKER = '# Managed by lexdesk-demo-deploy\n'
+MARKER = f'# Managed by {PROJECT}-deploy\n'
 
 
 def parse_command(command):
@@ -175,7 +177,7 @@ def override(release):
 
 def compose(*args, stdin=None, stdout=None, timeout=180):
     return subprocess.run(
-        ['docker', 'compose', '--project-name', 'lexdesk-demo', *args],
+        ['docker', 'compose', '--project-name', PROJECT, *args],
         cwd=ROOT, check=True, timeout=timeout,
         stdin=subprocess.DEVNULL if stdin is None else stdin,
         stdout=stdout, stderr=None)
@@ -232,8 +234,8 @@ def deploy(release, sha):
         raise RuntimeError('Ambiguous Compose configuration')
     compose('config', '--quiet')
     if compose('ps', '-q', '--status', 'running', 'database', stdout=subprocess.PIPE).stdout.strip() != \
-            subprocess.check_output(['docker', 'inspect', '-f', '{{.Id}}', 'lexdesk-demo-database-1']).strip():
-        raise RuntimeError('Unexpected demo database')
+            subprocess.check_output(['docker', 'inspect', '-f', '{{.Id}}', f'{PROJECT}-database-1']).strip():
+        raise RuntimeError('Unexpected LexDesk database')
     try:
         compose('stop', 'web', 'api', 'intake-flow', 'form-designer')
         backup(release.parent / 'backup')
@@ -255,7 +257,7 @@ def main():
     import fcntl
     sha, digest = parse_command(sys.argv[1] if len(sys.argv) == 2 else '')
     if os.geteuid() != 0 or ROOT.resolve() != ROOT or not (ROOT / 'compose.yaml').is_file():
-        raise SystemExit('Missing demo host')
+        raise SystemExit('Missing LexDesk host')
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LANG='C.UTF-8')
@@ -293,7 +295,7 @@ def main():
             except BaseException:
                 os.write(saved, b'Deployment failed. Review the host log and database backups.\n')
                 raise
-            os.write(saved, f'Verified demo {sha}\n'.encode())
+            os.write(saved, f'Verified LexDesk {sha}\n'.encode())
 
 
 if __name__ == '__main__':

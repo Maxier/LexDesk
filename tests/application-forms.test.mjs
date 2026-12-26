@@ -315,7 +315,7 @@ async function verifyBrowser() {
   const vite = await createServer({
     root: fileURLToPath(new URL('../apps/web/', import.meta.url)),
     configFile: false,
-    server: { host: '127.0.0.1', port: 0, proxy: { '/api': process.env.LEXDESK_URL } },
+    server: { host: '127.0.0.1', port: 0, proxy: { '/api': {target:process.env.LEXDESK_URL, ws:true} } },
     logLevel: 'error',
     esbuild: { jsx: 'automatic' },
   })

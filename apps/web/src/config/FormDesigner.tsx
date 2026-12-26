@@ -7,6 +7,7 @@ import {
   Empty,
   Form,
   Input,
+  type InputRef,
   Modal,
   Select,
   Space,
@@ -109,10 +110,16 @@ export default function FormDesigner({
   const { message } = App.useApp()
   const frame = useRef<StudioApi | null>(null)
   const [components, setComponents] = useState<FormComponent[]>([])
+  const [catalogError, setCatalogError] = useState('')
+  const [catalogAttempt, setCatalogAttempt] = useState(0)
+  const [frameId, setFrameId] = useState(0)
+  const [frameError, setFrameError] = useState('')
   const [ready, setReady] = useState(false)
   const [preview, setPreview] = useState(false)
   const [rows, setRows] = useState<FormSummary[]>([])
   const [draft, setDraft] = useState<Draft>()
+  const nameInput = useRef<InputRef>(null)
+  const [missingName, setMissingName] = useState(false)
   const [binding, setBinding] = useState<NativeDesign>()
   const sources = dictionaries(store)
   async function readDesign() {
@@ -135,17 +142,22 @@ export default function FormDesigner({
       setBusy(false)
     }
   }
-  const reload = async () => {
-    const [forms, catalog] = await Promise.all([
-      configApi<FormSummary[]>(path),
-      canEdit ? configApi<FormComponent[]>(path + '/components') : Promise.resolve([]),
-    ])
-    setRows(forms)
-    setComponents(catalog)
-  }
+  const reload = async () => setRows(await configApi<FormSummary[]>(path))
   useEffect(() => {
     void run(reload)
   }, [])
+  // The palette is independent of the list and is shared only while this page
+  // is mounted. A slow catalog must not block reading the list or a draft.
+  useEffect(() => {
+    if (!canEdit) return
+    let active = true
+    setCatalogError('')
+    configApi<FormComponent[]>(path + '/components').then(catalog => {
+      if (!catalog.length) throw Error('组件目录为空')
+      if (active) setComponents(catalog)
+    }).catch(e => { if (active) setCatalogError(problem(e)) })
+    return () => { active = false }
+  }, [canEdit, catalogAttempt])
   useEffect(() => {
     dirtyRef.current = changed
     function warn(e: BeforeUnloadEvent) {
@@ -165,8 +177,17 @@ export default function FormDesigner({
       setChanged(true)
     }
   }
-  async function save() {
-    const d = { ...draft!, designer:await readDesign(), layout:null }
+  function requestSave() {
+    const name = draft!.name.trim()
+    if (!name) {
+      setMissingName(true)
+      if (!preview) nameInput.current?.focus({ cursor: 'all' })
+      return
+    }
+    void run(() => save(name))
+  }
+  async function save(name: string) {
+    const d = { ...draft!, name, designer:await readDesign(), layout:null }
     const { revision } = await configApi<{ revision: number }>(path + '/' + d.id, 'PUT', {
       name: d.name,
       revision: d.revision,
@@ -188,19 +209,39 @@ export default function FormDesigner({
     setDraft({ ...d, dirty: false, published: result.version, revision: result.revision })
     void message.success('已发布表单 V' + result.version)
   }
-  const alert = error && <Alert type="error" showIcon title={error} />
-  if (!draft)
-    return (
+  const nameError = missingName && !edition
+  const alert = nameError
+    ? <Alert id="form-design-name-error" type="error" showIcon
+        title={preview ? '请点击“返回设计”，在左上角填写表单名称后再保存。' : '请在左上角填写表单名称后再保存。'} />
+    : error && <Alert type="error" showIcon title={error} />
+  const catalogAlert = catalogError && <Alert type="warning" showIcon title={catalogError}
+    action={<Button size="small" onClick={() => setCatalogAttempt(n => n + 1)}>重试加载组件</Button>}/>
+  function resetFrame() {
+    setFrameError('')
+    setReady(false)
+    setFrameId(n => n + 1)
+  }
+  // Keep this keyed sibling in place from list to editor. A completed editing
+  // session is never reused: returning to the list destroys its sandbox.
+  const canvas = canEdit && (
+    <div key={frameId} className="studio-editor-frame" hidden={!draft} inert={!draft || busy || preview || !!edition || undefined}>
+      <StudioFrame api={frame} mode="editor" components={components}
+        design={draft && components.length ? draft.designer ?? {rule:toCanvas(draft),options:{}} : undefined}
+        onReady={() => setReady(true)} onChanged={() => setChanged(true)} onError={setFrameError} />
+    </div>
+  )
+  if (!draft) {
+    const list = (
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         {alert}
+        {catalogAlert}
         <Card
           extra={canEdit && (
             <Button
               type="primary"
-              disabled={busy || !components.length}
+              disabled={busy}
               icon={<PlusOutlined />}
               onClick={() => {
-                setReady(false)
                 setPreview(false)
                 setDraft({
                   id: crypto.randomUUID(),
@@ -236,9 +277,9 @@ export default function FormDesigner({
                   <Space>
                   <Button
                     type="link"
+                    disabled={busy}
                     onClick={() =>
                       void run(async () => {
-                        setReady(false)
                         setPreview(false)
                         setDraft(await configApi<Draft>(path + '/' + r.id))
                         setEdition(undefined)
@@ -259,12 +300,15 @@ export default function FormDesigner({
         </Card>
       </Space>
     )
+    return <div>{list}{canvas}</div>
+  }
   const displayed = edition ?? draft
   const showingPreview = !!edition || preview || !canEdit
   function closePreview() {
     if (busy) return
     setPreview(false)
     setEdition(undefined)
+    if (missingName) requestAnimationFrame(() => nameInput.current?.focus({ cursor: 'all' }))
     if (!canEdit) setDraft(undefined)
   }
   const versions = draft.published > 0 && <Select aria-label="查看表单版本" value={edition?.version || 0} disabled={busy}
@@ -276,7 +320,7 @@ export default function FormDesigner({
       if (!v) setPreview(false)
     })}/>
   const draftActions = !edition && <>
-    {canEdit && <Button disabled={!changed || busy || !ready} onClick={() => void run(save)}>保存草稿</Button>}
+    {canEdit && <Button disabled={!changed || busy || !ready} onClick={requestSave}>保存草稿</Button>}
     {canPublish && <Button type="primary" disabled={busy || (canEdit && !ready) || changed || !draft.revision || !draft.dirty}
       onClick={() => void run(publish)}>发布版本</Button>}
   </>
@@ -293,6 +337,8 @@ export default function FormDesigner({
             onClick={() => {
               if (leave()) {
                 setChanged(false)
+                setMissingName(false)
+                resetFrame()
                 setDraft(undefined)
                 setEdition(undefined)
                 void run(reload)
@@ -301,9 +347,14 @@ export default function FormDesigner({
           />
           <span className="studio-document-icon" aria-hidden="true"><FileTextOutlined /></span>
           <div className="studio-heading">
-            <Input id="form-design-name" aria-label="表单名称" variant="borderless" placeholder="输入表单名称"
+            <Input ref={nameInput} id="form-design-name" aria-label="表单名称" variant="borderless" placeholder="表单名称（必填）"
+              aria-required={canEdit && !edition} aria-invalid={nameError}
+              aria-describedby={nameError ? 'form-design-name-error' : undefined}
               maxLength={80} value={displayed.name}
-              disabled={!canEdit || !!edition || busy} onChange={e => modify({name:e.target.value})} />
+              disabled={!canEdit || !!edition || busy} onChange={e => {
+                if (e.target.value.trim()) setMissingName(false)
+                modify({name:e.target.value})
+              }} />
             {canEdit && !edition && <label title="编辑表单名称" htmlFor="form-design-name"><EditOutlined /></label>}
           </div>
           {changed && <Tag color="gold">未保存</Tag>}
@@ -343,12 +394,12 @@ export default function FormDesigner({
         </Form>
       </Modal>}
       {!showingPreview && alert}
-      {canEdit && <div className="studio-editor-frame" inert={busy || showingPreview || undefined}>
-        <StudioFrame key={draft.id} api={frame} mode="editor" components={components}
-          design={draft.designer ?? {rule:toCanvas(draft),options:{}}} onReady={() => setReady(true)}
-          onChanged={() => setChanged(true)} onError={setError} />
-      </div>}
-      {showingPreview && <DesignedFormDrawer name={displayed.name || '填写预览'} version={edition?.version} extra={versions}
+      {catalogAlert}
+      {canEdit && !ready && !catalogError && (frameError
+        ? <Alert type="error" showIcon title={frameError} action={<Button size="small" onClick={resetFrame}>重试加载画布</Button>}/>
+        : <span role="status">正在准备表单画布…</span>)}
+      {canvas}
+      {showingPreview && <DesignedFormDrawer name={displayed.name.trim() || '填写预览'} version={edition?.version} extra={versions}
         onClose={closePreview} footer={<><Button disabled={busy} onClick={closePreview}>{canEdit ? '返回设计' : '返回列表'}</Button>
           <Space>{draftActions}</Space></>}>
         {alert}

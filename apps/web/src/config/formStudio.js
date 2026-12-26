@@ -22,9 +22,11 @@ window.addEventListener('message', async function connect(event) {
   const port = event.ports[0]
   const emit = (type, data) => port.postMessage({type, data})
   try {
+    if (!window.Vue || !window.antd || !window.formCreate || (document.body.hasAttribute('data-designer') && !window.FcDesigner))
+      throw Error('表单组件加载失败，请检查网络后重试')
     const { createApp, ref, shallowRef, h, watch, nextTick } = Vue
-    const Designer = window.FcDesigner.default || window.FcDesigner
-    const fc = Designer.formCreate
+    const Designer = window.FcDesigner?.default || window.FcDesigner
+    const fc = Designer?.formCreate || window.formCreate?.default || window.formCreate
     const input = event.data
     const dark = ref(input.dark === true)
     const themeTokens = shallowRef({})
@@ -125,13 +127,14 @@ window.addEventListener('message', async function connect(event) {
         ['formCreateFormName', '基本信息'], ['layout', '字段排版'], ['scrollToFirstError', '提交设置'],
       ])
       const labels = new Map([
-        ['formCreateFormName', '表单标识'], ['class', '样式类名'], ['labelAlign', '标签对齐'],
+        ['formCreateFormName', '表单标识（选填）'], ['class', '样式类名'], ['labelAlign', '标签对齐'],
         ['hideRequiredMark', '隐藏必填标记'], ['scrollToFirstError', '校验失败时定位字段'],
         ['colon', '显示标签冒号'], ['_submitBtn>show', '显示提交按钮'], ['_resetBtn>show', '显示重置按钮'],
       ])
       d.form.rule = d.form.rule.flatMap(rule => {
         const title = sectionTitles.get(rule.field)
         if (labels.has(rule.field)) rule.title = labels.get(rule.field)
+        if (rule.field === 'formCreateFormName') rule.props = {...rule.props, placeholder:'表单名称请在左上角填写'}
         return title ? [{type:'h3', native:true, class:'studio-inspector-section', children:[title]}, rule] : [rule]
       })
       const compact = window.matchMedia('(max-width: 1040px)')

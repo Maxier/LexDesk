@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { detailRecords, flowSummary } from '../domain/approvalJourney'
-import { Journey } from './ApprovalJourney'
+import { Journey, useProgress } from './ApprovalJourney'
 import { FileTextOutlined, PrinterOutlined } from '@ant-design/icons'
 import {
   Alert,
@@ -136,6 +136,8 @@ export function Detail({ row: r, close, timeline, ...motion }: {
     [tab, setTab] = useState('info')
   const head=useRef<HTMLDivElement>(null)
   const {flow,label:historyLabel}=detailRecords(s,p,r)
+  const limited = page === 'directory' && r.kind === 'people'
+  const progress=useProgress(limited ? undefined : flow)
   const summary=flowSummary(s,flow)
   const c = r.kind === 'intake' ? r : get(s, r.caseId),
     isTask = r.kind === 'tasks',
@@ -154,7 +156,6 @@ export function Detail({ row: r, close, timeline, ...motion }: {
   const conflicts = needsConflictCheck(dataSource) ? issues(s,dataSource) : []
   const searchConflict = dataSource.kind === 'intake' && a.menus.has('conflicts') && canSee(s,p,dataSource) ?
     <Button onClick={()=>go('conflicts',{source:dataSource.id})}>带入本案主体检索</Button> : undefined
-  const limited = page === 'directory' && r.kind === 'people'
   const fields = limited
     ? ['department', 'teams', 'roles', 'phone']
     : r.kind==='cashDeposits' ? ['caseId','depositType','amount','voucher'] : specs[r.kind]?.fields
@@ -363,7 +364,7 @@ export function Detail({ row: r, close, timeline, ...motion }: {
   const tabs = [{ key: 'info', label: '基本信息', children: details }]
   if (!limited && flow) tabs.push({
     key:'history', label:historyLabel,
-    children:tab==='history' ? <Journey record={flow} renderSnapshot={values=><DataList values={values} kind={dataSource.kind}/>}/> : <></>,
+    children:tab==='history' ? <Journey record={flow} progress={progress} renderSnapshot={values=><DataList values={values} kind={dataSource.kind}/>}/> : <></>,
   })
   if (r.kind === 'intake' && r.data.caseNo) {
     const m = caseMoney(s, r.id)

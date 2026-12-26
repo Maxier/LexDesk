@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { approvalInstance, detailRecords, flowSummary, handlingItem, journeyDisplay, journeyActor, recordJourney } from '../../../../web/src/domain/approvalJourney'
 import type { ApprovalTrace } from '../../../../web/src/domain/approvalPlan'
+import { progressFor } from '../../../../web/src/domain/approvalProgress'
 import type { Row,Store } from '../../../../web/src/domain/catalog'
 import { approvalProgress } from '../../platform/api'
 
@@ -9,13 +10,13 @@ const props=defineProps<{s:Store;person:Row;row:Row;active:boolean;documents?:bo
 const emit=defineEmits<{change:[records:boolean];files:[open:boolean]}>()
 const records=computed(()=>detailRecords(props.s,props.person,props.row))
 const summary=computed(()=>flowSummary(props.s,records.value.flow))
-const trace=shallowRef<ApprovalTrace>()
-const error=ref('')
-const loading=ref(false)
-const retry=ref(0)
-const flow=computed(()=>props.active ? records.value.flow : undefined)
+const result=shallowRef<{trace?:ApprovalTrace;error?:string}>({})
+const error=computed(()=>result.value.error)
+const flow=computed(()=>records.value.flow)
 const instance=computed(()=>flow.value ? approvalInstance(flow.value) : '')
-const view=computed(()=>flow.value ? recordJourney(props.s,flow.value,trace.value) : undefined)
+const progress=computed(()=>instance.value ? progressFor(props.s,props.person.id,instance.value,approvalProgress) : undefined)
+const loading=computed(()=>!!instance.value && !result.value.trace && !error.value)
+const view=computed(()=>flow.value ? recordJourney(props.s,flow.value,result.value.trace) : undefined)
 const display=computed(()=>view.value ? journeyDisplay(view.value) : undefined)
 const longPath=computed(()=>(display.value?.steps.findIndex(step=>step.tone==='current') ?? -1)>2)
 const handling=computed(()=>props.row.history.map(handlingItem))
@@ -26,23 +27,17 @@ function select(tab:'info'|'records'|'files') {
   uni.pageScrollTo({scrollTop:0,duration:0})
 }
 
-watch([instance,retry,flow],async (_,__,invalidate)=>{
-  let active=true
-  invalidate(()=>{active=false})
-  trace.value=undefined
-  error.value=''
-  loading.value=!!instance.value
-  if (instance.value) {
-    try {
-      const result=await approvalProgress(instance.value)
-      if (active) trace.value=result
-    } catch(e) {
-      if (active) error.value=(e as Error).message || '暂时无法读取流程记录'
-    } finally {
-      if (active) loading.value=false
-    }
+watch([progress,()=>props.active],([entry,active],[previous],cleanup)=>{
+  if (!entry || !active) {
+    result.value={}
+    if (entry && entry!==previous) void entry.read()
+    return
   }
+  const sync=()=>{ result.value=entry.snapshot() }
+  cleanup(entry.observe(sync))
+  sync()
 },{immediate:true})
+function reload() { void progress.value?.read(true) }
 function locateCurrent() {
   // #ifdef H5
   const node=document.getElementById('journey-current')
@@ -70,13 +65,13 @@ watch(()=>records.value.label,label=>{if(!label && props.active) emit('change',f
     <view v-if="active" class="journey-body">
       <view v-if="loading" class="empty" aria-live="polite">正在读取流程记录…</view>
       <view v-else-if="error" class="empty" role="alert">
-        <text>{{ error }}</text><button class="secondary section" @tap="retry++">重试</button>
+        <text>{{ error }}</text><button class="secondary section" @tap="reload">重试</button>
       </view>
       <template v-else-if="view && display">
         <view class="oa-row journey-caption">
           <text class="row-spacer journey-muted">{{ view.title }}{{ view.version?' · V'+view.version:'' }}</text>
           <text v-if="!view.currentName" :class="['journey-state',{success:view.state==='已通过'}]">{{ display.state }}</text>
-          <button v-if="instance" class="plain" @tap="retry++">刷新</button>
+          <button v-if="instance" class="plain" @tap="reload">刷新</button>
         </view>
         <text v-if="view.historical" class="journey-muted">仅显示您参与的审批轮次。</text>
         <text v-if="view.issue" class="journey-error">{{ view.issue }}</text>

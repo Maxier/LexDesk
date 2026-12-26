@@ -9,7 +9,7 @@ public interface IWorkspaceRepository
     Task<PendingOpinionApproval?> OpinionApprovalToIssueAsync(Guid firm, Guid actor, Guid request, string task, CancellationToken ct);
     Task<JsonArray> ConfigurationAuditAsync(Guid firm, CancellationToken ct);
     Task<SubmissionPlan?> PreviewAsync(Guid firm, Func<WorkspaceSnapshot, JsonObject> apply, CancellationToken ct);
-    Task<JsonObject> ProgressAsync(Guid firm, string instance, string[] visibleRecords, CancellationToken ct);
+    Task<JsonObject> ProgressAsync(Guid firm, string instance, Func<WorkspaceSnapshot, Task<string[]>> visible, CancellationToken ct);
     Task<CommandProgress> CommandAsync(Guid firm, Guid actor, Guid id, CancellationToken ct);
     Task<bool> ExecuteAsync(Guid firm, Mutation mutation, Func<WorkspaceSnapshot, JsonObject> apply, CancellationToken ct);
     Task UploadAsync(Guid firm, Guid actor, AttachmentFile file, CancellationToken ct, StampOrigin? stamp = null);
@@ -26,5 +26,13 @@ public interface IBusinessOutbox
 {
     Task<Guid?> NextAsync(CancellationToken ct);
     Task PublishedAsync(Guid id, CancellationToken ct);
-    Task DeliverAsync(Guid id, CancellationToken ct);
+    Task<WorkspaceAudience?> DeliverAsync(Guid id, CancellationToken ct);
+    Task PushedAsync(Guid id, CancellationToken ct);
+}
+
+public sealed record WorkspaceAudience(Guid FirmId, Guid[] UserIds);
+
+public interface IWorkspaceNotifier
+{
+    Task ChangedAsync(WorkspaceAudience audience, CancellationToken ct);
 }

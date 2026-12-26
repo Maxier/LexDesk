@@ -152,6 +152,7 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             if (task["status"]?.ToString() == "流转中") return null;
         }
         var updated = apply(snapshot);
+        var refreshUsers = new HashSet<Guid>();
         if (updated["personalReads"] is JsonArray)
         {
             var messages=updated["personalReads"]!.AsArray().Select(x=>x!.ToString()).ToArray();
@@ -162,7 +163,7 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             mark.Parameters.AddWithValue("ids",messages);
             mark.Parameters.AddWithValue("actor",m.Actor);
             mark.Parameters.AddWithValue("firm",firm);
-            await mark.ExecuteNonQueryAsync(ct);
+            if (await mark.ExecuteNonQueryAsync(ct) > 0) refreshUsers.Add(m.Actor);
             updated["rows"]=new JsonArray();
         }
         var submission = await SubmissionAsync(db, firm, updated, previous, ct);
@@ -214,6 +215,23 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
                 }
             }
             if (old is null && row["kind"]!.GetValue<string>() == "events") events.Add(key);
+            // Flowable emits a separate notification in its decision transaction.
+            // Do not wake up reviewers while that decision is still pending.
+            if (row["data"]?["engineAction"] is null &&
+                row["kind"]!.ToString() is "tasks" or "projectWork" or "projectStages" or "calendar")
+            {
+                refreshUsers.Add(m.Actor);
+                IncludeParticipants(old);
+                IncludeParticipants(row);
+                void IncludeParticipants(JsonNode? item)
+                {
+                    if (item is null) return;
+                    if (Guid.TryParse(item["owner"]?.ToString(), out var owner)) refreshUsers.Add(owner);
+                    foreach (var field in new[] { "candidateIds", "assignee", "reviewer", "person" })
+                        foreach (var user in (item["data"]?[field]?.ToString() ?? "").Split('、'))
+                            if (Guid.TryParse(user, out var participant)) refreshUsers.Add(participant);
+                }
+            }
             static IEnumerable<string> Attachments(JsonNode? record) =>
                 new[] { "materials", "formMaterials", "stampedFile", "invoiceQr" }.SelectMany(field =>
                     (record?["data"]?[field]?.GetValue<string>() ?? "").Split('、', StringSplitOptions.RemoveEmptyEntries));
@@ -328,12 +346,16 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         journal.Parameters.AddWithValue("module", m.Module);
         journal.Parameters.AddWithValue("operation", m.Operation);
         await journal.ExecuteNonQueryAsync(ct);
-        if (events.Count > 0)
+        if (events.Count > 0 || refreshUsers.Count > 0)
         {
-            await using var queue = new NpgsqlCommand("INSERT INTO oa_outbox(id,firm_id,notifications) VALUES(@id,@firm,@events)", db);
+            await using var queue = new NpgsqlCommand("""
+                INSERT INTO oa_outbox(id,firm_id,notifications,realtime_users)
+                VALUES(@id,@firm,@events,@users)
+                """, db);
             queue.Parameters.AddWithValue("id", Guid.NewGuid());
             queue.Parameters.AddWithValue("firm", firm);
             queue.Parameters.AddWithValue("events", events.ToArray());
+            queue.Parameters.AddWithValue("users", refreshUsers.ToArray());
             await queue.ExecuteNonQueryAsync(ct);
         }
         if (m.ImportBatchId is Guid batchId)
@@ -422,12 +444,46 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task DeliverAsync(Guid id, CancellationToken ct)
+    public async Task<WorkspaceAudience?> DeliverAsync(Guid id, CancellationToken ct)
+    {
+        // A retry after an API restart must still find the audience, even when
+        // consumed_at was already committed. Invalidation never grants access:
+        // each browser reloads its own permission-filtered workspace.
+        await using var cmd = source.CreateCommand("""
+            WITH claimed AS (
+                UPDATE oa_outbox SET consumed_at=now() WHERE id=@id AND consumed_at IS NULL RETURNING *
+            ), inserted AS (
+                INSERT INTO oa_inbox(firm_id,event_id)
+                SELECT firm_id,unnest(notifications) FROM claimed ON CONFLICT DO NOTHING
+            ), bumped AS (
+                UPDATE oa_workspace SET delivery=delivery+1
+                WHERE firm_id IN (SELECT firm_id FROM claimed WHERE cardinality(notifications)>0)
+            ), target AS (
+                SELECT firm_id, notifications, realtime_users FROM oa_outbox WHERE id=@id AND pushed_at IS NULL
+            ), audience AS (
+                SELECT unnest(realtime_users)::text AS member FROM target
+                UNION ALL
+                SELECT unnest(ARRAY[n.owner_id,t.owner_id] || string_to_array(n.recipients,'、')
+                              || string_to_array(prior.recipients,'、'))
+                FROM target o
+                JOIN oa_notification n ON n.firm_id=o.firm_id AND n.id=ANY(o.notifications)
+                LEFT JOIN oa_approval_task t ON t.firm_id=n.firm_id AND t.id=n.source
+                LEFT JOIN oa_notification prior ON prior.firm_id=t.firm_id AND prior.source=t.id
+            )
+            SELECT o.firm_id, ARRAY(SELECT u.id FROM app_user u WHERE u.firm_id=o.firm_id
+                AND u.enabled AND u.deleted_at IS NULL AND u.id::text IN (SELECT member FROM audience))
+            FROM target o
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? new WorkspaceAudience(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1)) : null;
+    }
+
+    public async Task PushedAsync(Guid id, CancellationToken ct)
     {
         await using var cmd = source.CreateCommand("""
-            WITH claimed AS (UPDATE oa_outbox SET consumed_at=now() WHERE id=@id AND consumed_at IS NULL RETURNING *)
-            , inserted AS (INSERT INTO oa_inbox(firm_id,event_id) SELECT firm_id,unnest(notifications) FROM claimed ON CONFLICT DO NOTHING)
-            UPDATE oa_workspace SET delivery=delivery+1 WHERE firm_id IN (SELECT firm_id FROM claimed)
+            UPDATE oa_outbox SET pushed_at=now() WHERE id=@id AND consumed_at IS NOT NULL AND pushed_at IS NULL
             """);
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);

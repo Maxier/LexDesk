@@ -24,6 +24,8 @@ try {
     const { pathname, searchParams } = new URL(request.url())
     const reply = json => route.fulfill({json})
     try {
+      if (pathname === '/api/realtime/workspace/negotiate' && request.method() === 'POST')
+        return route.fulfill({status:404}) // This isolated fixture has no realtime backend.
       if (pathname === '/api/auth/me') return reply({ id, permissions: [], appearance: 'mist' })
       if (pathname === '/api/auth/csrf') return reply({token:'fixture'})
       if (pathname === '/api/oa/workspace') return reply({ firmName:'测试律所', store:view(store,id,[]) })

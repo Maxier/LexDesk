@@ -229,6 +229,22 @@ export function useWorkspace() {
     workspace.value = await api.workspace()
   }
 
+  // Do not replace a newer manual refresh, an open editor or a different login.
+  async function syncFromPush(allowed: () => boolean) {
+    const previous = workspace.value
+    const actor = me.value?.id
+    if (!actor || !previous) return
+    try {
+      const next = await api.workspace()
+      if (allowed() && me.value?.id === actor && workspace.value === previous)
+        workspace.value = next
+    } catch (cause) {
+      if (me.value?.id !== actor) return
+      if (cause instanceof api.ApiError && cause.status === 401) showError(cause)
+      else throw cause
+    }
+  }
+
   async function reload() {
     if (!me.value || loading.value || processing.value) return
     loading.value = true
@@ -481,7 +497,7 @@ export function useWorkspace() {
   }
 
   return {
-    me, store, person, write, showError, organization, department, roles, screen, detailOrigin:origin, approvalPage, query, category, unreadOnly, limit,
+    me, store, person, write, showError, organization, department, roles, screen, detailOrigin:origin, approvalPage, query, category, unreadOnly, limit, syncFromPush,
     selected, selectedPage, showRecords, nodeKey, source, form, currentFields, actions, correctable, correctionNote, settlement, conflictReview, archiveItems,
     fields, attachments, attachmentLabels, related, caseApprovals, todo, initiated, cases, messages, corrections, unread,
     available, baseList, filters, results, loading, startup, processing, error, loginError, loginStatus, username, password, puzzle,

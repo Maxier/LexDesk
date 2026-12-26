@@ -10,7 +10,7 @@ assert.equal(api,'http://127.0.0.5:5177','Only run against the disposable system
 test('管理员在律所基础信息修改编号、替换模板、恢复内置，普通账号无权访问', async t=>{
   const dist=resolve(process.env.LEXDESK_WEB_DIST || '.local/qa-web')
   const server=await preview({root:dist,configFile:false,logLevel:'error',build:{outDir:dist},
-    preview:{host:'127.0.0.1',port:0,proxy:{'/api':api}}})
+    preview:{host:'127.0.0.1',port:0,proxy:{'/api':{target:api, ws:true}}}})
   const url='http://127.0.0.1:'+server.httpServer.address().port
   const browser=await chromium.launch({executablePath:process.env.LEXDESK_BROWSER,headless:true})
   t.after(()=>browser.close())

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import vue from 'vue/dist/vue.global.prod.js?url'
 import day from 'dayjs/dayjs.min.js?url'
 import antd from 'ant-design-vue/dist/antd.min.js?url'
@@ -14,10 +14,22 @@ import type { NativeDesign, Answers } from '../domain/applicationForm'
 import { downloadFile, uploadFile } from '../demo/live'
 
 const plugins = import.meta.glob('/node_modules/dayjs/plugin/{advancedFormat,customParseFormat,localeData,quarterOfYear,weekOfYear,weekYear,weekday}.js',{eager:true,query:'?url',import:'default'})
-const scripts = [vue,day,...Object.values(plugins),antd,form,studio].map(src => '<script src="'+new URL(String(src),document.baseURI).href+'"></script>').join('')
+// Download dependencies together, execute in order before the iframe's load event.
+const script = (src: string) => '<script defer src="'+new URL(src,document.baseURI).href+'"></script>'
+const scripts = [vue,day,...Object.values(plugins),antd,form].map(src => script(String(src))).join('')
 // FormCreate stores the AI panel's conversation in localStorage. Give each opaque frame its own memory store.
 const storage = "const items=new Map();Object.defineProperty(window,'localStorage',{value:{getItem:k=>items.get(k)??null,setItem:(k,v)=>items.set(k,String(v)),removeItem:k=>items.delete(k),clear:()=>items.clear()}});"
-const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+reset+'</style><body><div id="studio"></div><script>'+storage+'</script>'+scripts+'<style>'+appearanceStyles+theme+'</style><script>'+setup+'</script></body></html>'
+function documentHtml(designer: boolean) {
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+    '<style>'+reset+'</style><body'+(designer ? ' data-designer' : '')+'><div id="studio"></div><script>'+storage+'</script>'+
+    scripts+(designer ? script(studio) : '')+'<style>'+appearanceStyles+theme+'</style><script>'+setup+'</script></body></html>'
+}
+
+// The designer also registers five extra renderers with FormCreate. Check the
+// entire design, including nested rules and layouts, before omitting the bundle.
+function needsDesigner(design: NativeDesign) {
+  return /fc[-_]?(editor|title|table)|table[-_]?form|signature[-_]?pad/i.test(JSON.stringify(design))
+}
 
 export interface StudioApi {
   read: () => Promise<NativeDesign>
@@ -26,10 +38,8 @@ export interface StudioApi {
   focusSection: (index:number) => void
 }
 export interface FormSection { title: string; top: number }
-interface Props {
+type Props = ({ mode: 'editor'; design?: NativeDesign } | { mode: 'form'; design: NativeDesign }) & {
   api: RefObject<StudioApi | null>
-  mode: 'editor' | 'form'
-  design: NativeDesign
   components?: FormComponent[]
   value?: Answers
   readonly?: boolean
@@ -40,6 +50,7 @@ interface Props {
   onError: (message:string) => void
 }
 export function StudioFrame(props:Props) {
+  const [html] = useState(() => documentHtml(props.mode === 'editor' || needsDesigner(props.design)))
   const { dark, material } = useAppearance()
   const themePort = useRef<MessagePort | null>(null)
   useEffect(() => { themePort.current?.postMessage({ type: 'theme', dark, material }) }, [dark, material])
@@ -48,9 +59,14 @@ export function StudioFrame(props:Props) {
   latest.current = props
   const dispose = useRef<() => void>(() => {})
   useEffect(() => () => dispose.current(), [])
+  // The list may already have loaded an empty isolated document. Only open the
+  // port once the selected draft and component catalog are ready to be mounted.
+  const loaded = useRef(false)
   const connected = useRef(false)
+  const active = !!props.design
+  useEffect(() => { if (active) connect() }, [active])
   function connect() {
-    if (connected.current) return
+    if (!loaded.current || !latest.current.design || connected.current) return
     connected.current = true
     const {port1,port2} = new MessageChannel()
     themePort.current = port1
@@ -107,5 +123,6 @@ export function StudioFrame(props:Props) {
     frame.current!.contentWindow!.postMessage({mode,design,components,value,readonly,dark,material},'*',[port2])
   }
   return <iframe ref={frame} sandbox="allow-scripts allow-downloads allow-modals allow-forms" title={props.mode==='editor'?'表单设计画布':'申请表单内容'}
-    className={props.mode==='editor'?'form-design-frame':'form-fill-frame'} srcDoc={html} onLoad={connect} />
+    className={props.mode==='editor'?'form-design-frame':'form-fill-frame'} srcDoc={html}
+    onLoad={() => { loaded.current = true; connect() }} />
 }

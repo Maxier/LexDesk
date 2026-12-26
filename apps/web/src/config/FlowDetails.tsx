@@ -5,13 +5,45 @@ import { useEffect, useState } from 'react'
 import type { History } from '../domain/catalog'
 import { configApi, problem } from './api'
 import type { RoleOption } from './FlowProperties'
-import { approvalLabel, branchLabel, candidateRoles, kindLabel, operators, type Graph } from './graph'
+import { approvalLabel, branchLabel, candidateRoles, kindLabel, operators, type Graph } from './flowModel'
 
 type Snapshot = { name: string; graph: Graph; publishedAt?: string }
 export type FlowEdition = { label: string } & ({ path: string } | { snapshot: Snapshot; history: History[] })
+
+// Only immutable releases can be reused. Discard all entries with the current
+// signed-in user's catalog. Drafts always come from the API.
+function versionReader<T>(fetchVersion: (path:string) => Promise<T>) {
+  const entries = new Map<string, { request: Promise<T>; data?: T; until: number }>()
+  function peek(path: string) {
+    const entry = entries.get(path)
+    return entry && entry.until > Date.now() ? entry : undefined
+  }
+  function load(path: string) {
+    if (!/\/versions\/\d+$/.test(path)) return fetchVersion(path)
+    const hit = peek(path)
+    if (hit) return hit.request
+    const entry = { request: fetchVersion(path), until: Date.now() + 30_000, data: undefined as T | undefined }
+    if (entries.size >= 32) entries.delete(entries.keys().next().value!)
+    entries.set(path, entry)
+    entry.request.then(value => { entry.data = value }, () => {
+      if (entries.get(path) === entry) entries.delete(path)
+    })
+    return entry.request
+  }
+  return { load, peek }
+}
+
+export function createFlowReader() {
+  return {
+    flows: versionReader(path => configApi<Snapshot>(path)),
+    // The edition also contains the full canvas. Keep only the label in memory.
+    forms: versionReader(async path => (await configApi<{name:string}>(path)).name),
+  }
+}
 type Props = {
   business: string
   editions: FlowEdition[]
+  reader: ReturnType<typeof createFlowReader>
   roles: RoleOption[]
   teamNames: (teams?: string) => string
   close: () => void
@@ -31,7 +63,7 @@ function orderedNodes(graph: Graph) {
   return ordered
 }
 
-export default function FlowDetails({ business, editions, roles, teamNames, close }: Props) {
+export default function FlowDetails({ business, editions, reader, roles, teamNames, close }: Props) {
   const [index, setIndex] = useState(0)
   const [retry, setRetry] = useState(0)
   const [result, setResult] = useState<{path:string; data?:Snapshot; error?:string}>()
@@ -40,23 +72,26 @@ export default function FlowDetails({ business, editions, roles, teamNames, clos
   useEffect(() => {
     if (!path) return
     let current = true
-    configApi<Snapshot>(path)
+    reader.flows.load(path)
       .then(data => { if (current) setResult({path, data}) })
       .catch(error => { if (current) setResult({path, error:problem(error)}) })
     return () => { current = false }
-  }, [path, retry])
+  }, [path, retry, reader])
   const remote = result?.path === path ? result : undefined
-  const snapshot = 'snapshot' in edition ? edition.snapshot : remote?.data
+  const snapshot = 'snapshot' in edition ? edition.snapshot : remote?.data ?? reader.flows.peek(edition.path)?.data
   const graph = snapshot?.graph
-  const [formName,setFormName] = useState('')
-  useEffect(()=>{
-    let current=true
-    setFormName('')
-    if (business !== '受案' && graph?.formId && graph.formVersion)
-      configApi<{name:string}>('flows/forms/'+graph.formId+'/versions/'+graph.formVersion)
-        .then(f=>{if(current)setFormName(f.name)}).catch(e=>{if(current)setFormName(problem(e))})
-    return ()=>{current=false}
-  },[business,graph?.formId,graph?.formVersion])
+  const formPath = business !== '受案' && graph?.formId && graph.formVersion
+    ? 'flows/forms/'+graph.formId+'/versions/'+graph.formVersion : ''
+  const [form, setForm] = useState<{path:string; name:string}>()
+  const formName = form?.path === formPath ? form.name : reader.forms.peek(formPath)?.data
+  useEffect(() => {
+    if (!formPath) return
+    let current = true
+    reader.forms.load(formPath)
+      .then(name => { if (current) setForm({path:formPath, name}) })
+      .catch(e => { if (current) setForm({path:formPath, name:problem(e)}) })
+    return () => { current = false }
+  }, [formPath, reader])
   const roleName = (id: string) => roles.find(role => role.id === id)?.name || '不可用的角色'
 
   const sections: RecordSection[] = snapshot && graph ? [
@@ -103,7 +138,8 @@ export default function FlowDetails({ business, editions, roles, teamNames, clos
       <><strong>{h.action}</strong>　{h.by}　{h.at}{h.note && <div>{h.note}</div>}</>}))}/>
   })
   function versionPicker() {
-    return <Select className="record-version-picker" aria-label="查看配置版本" value={index} onChange={setIndex}
+    return <Select className="record-version-picker" aria-label="查看配置版本" value={index}
+      onChange={value => { setResult(undefined); setIndex(value) }}
       options={editions.map((v,i)=>({value:i,label:v.label}))}/>
   }
   return <RecordDrawer open onClose={close} title="流程配置详情">
@@ -111,7 +147,7 @@ export default function FlowDetails({ business, editions, roles, teamNames, clos
     {snapshot && graph ? <RecordSections sections={sections}/> : <div className="record-cards">
       {editions.length > 1 && versionPicker()}
       {remote?.error ? <Alert type="error" showIcon title={remote.error} action={<Button size="small"
-        onClick={()=>{setResult(undefined);setRetry(n=>n+1)}}>重试</Button>}/> : <Spin aria-label="正在加载流程配置"/>}
+        onClick={()=>{setResult(undefined);setRetry(n=>n+1)}}>重试</Button>}/> : <Spin delay={180} aria-label="正在加载流程配置"/>}
     </div>}
   </RecordDrawer>
 }

@@ -16,7 +16,7 @@ const vite=await createServer({
 try {
   await vite.listen()
   const url='http://127.0.0.1:'+vite.httpServer.address().port
-  const files=['apple-workspace','horizon-workspace','dictionary-browser','intake-team-browser','mobile-login-puzzle','timeline-themes-browser']
+  const files=['apple-workspace','horizon-workspace','dictionary-browser','intake-team-browser','mobile-login-puzzle','timeline-themes-browser','release-notice-browser']
   const runner=spawn(process.execPath,['--test','--test-concurrency=1',...files.map(f=>'tests/'+f+'.mjs')],{
     stdio:'inherit',env:{...process.env,LEXDESK_WEB_URL:url},
   })

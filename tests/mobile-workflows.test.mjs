@@ -29,6 +29,49 @@ test('管理员和普通律师的手机首页与网页导航均显示本所简�
   for (const page of [phone,reviewer]) await page.locator('.brand-name').filter({hasText:'远山律所'}).first().waitFor()
   for (const page of [pc,desk]) await page.locator('.nav-brand').filter({hasText:'远山律所'}).first().waitFor({state:'attached'})
 })
+test('实时推送只允许已登录同源连接，审批、待办、消息和已读状态跨端同步', async () => {
+  const hub = process.env.LEXDESK_URL + '/api/realtime/workspace/negotiate?negotiateVersion=1'
+  assert.equal((await fetch(hub,{method:'POST'})).status,401)
+  assert.equal((await h.owner.get('/api/realtime/workspace/negotiate?negotiateVersion=1','POST')).status,200)
+  const hostile = await pc.request.post(h.pc + '/api/realtime/workspace/negotiate?negotiateVersion=1',
+    {headers:{Origin:'https://other.invalid'}})
+  assert.equal(hostile.status(),403)
+  const frames = []
+  const capture = socket => {
+    if (!socket.url().includes('/api/realtime/workspace')) return
+    socket.on('framereceived', ({payload}) => {
+      for (const part of String(payload).split('\x1e').filter(Boolean)) {
+        const frame = JSON.parse(part)
+        if (frame.type===1) frames.push(frame)
+      }
+    })
+  }
+  desk.on('websocket',capture)
+  await desk.goto(h.pc+'/#/approval/pending')
+  await desk.reload()
+  await desk.locator('.nav-brand').first().waitFor({state:'attached'})
+  await desk.getByRole('table').first().waitFor()
+  const title = '实时外勤申请'
+  const row = desk.getByRole('row').filter({hasText:title})
+  const task = reviewer.locator('.workbench-row').filter({hasText:title})
+  const red = phone.locator('[aria-label="消息中心"] .red-dot')
+  const bell = pc.locator('[aria-label="消息中心"] .ant-badge-dot')
+  assert.equal(await row.count(),0)
+  // The applicant writes in a third session. Neither waiting page navigates or clicks.
+  await f.save('office','office',{title,type:'外勤',day:'2026-12-01',team:f.team,content:'跨端实时提醒'})
+  await f.wait('office',title,'审批中')
+  await Promise.all([row.waitFor(),task.waitFor(),reviewer.locator('[aria-label="消息中心"] .red-dot').waitFor()])
+  assert.ok(frames.some(x=>x.target==='ReleaseChanged'))
+  assert.ok(frames.filter(x=>x.target==='WorkspaceChanged').length>=2)
+  assert.ok(frames.every(x=>x.arguments.length===0),'Hub must not expose business data')
+  desk.off('websocket',capture)
+  await row.getByRole('button',{name:'通过'}).click()
+  await ui.send(desk,desk.getByRole('button',{name:'确认通过'}),false)
+  await f.wait('office',title,'已通过')
+  await Promise.all([task.waitFor({state:'hidden'}),bell.waitFor(),red.waitFor()])
+  await f.command('work',{type:'read'})
+  await Promise.all([bell.waitFor({state:'hidden'}),red.waitFor({state:'hidden'})])
+})
 test('手机受案校验必传合同，独立上传其他附件，电脑通过后沿用编号', async () => {
   const title = '手机受案'
   await ui.intake(phone, title)

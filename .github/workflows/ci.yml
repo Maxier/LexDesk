@@ -1,4 +1,4 @@
-name: LexDesk CI and demo
+name: LexDesk CI and release
 on:
   push:
     branches: [main]
@@ -111,8 +111,8 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-  demo:
-    name: Update Tencent demo
+  deploy:
+    name: Update LexDesk on Tencent Cloud
     needs: verify
     if: >-
       github.repository == 'Maxier/LexDesk' && github.ref == 'refs/heads/main' &&
@@ -178,5 +178,7 @@ jobs:
           for path in / /mobile/ /api/health/ready; do
             curl --retry 4 -fsS --max-time 15 "https://$DEMO_HOST$path" -o /dev/null
           done
+          curl -fsS --max-time 15 "https://$DEMO_HOST/?sha=$GITHUB_SHA" \
+            | grep -Fq "<meta name=\"lexdesk-commit\" content=\"$GITHUB_SHA\">"
           curl -fsS --max-time 15 "https://$DEMO_HOST/version.json?sha=$GITHUB_SHA" \
             | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'

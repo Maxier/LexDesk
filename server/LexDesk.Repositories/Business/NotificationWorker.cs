@@ -7,7 +7,7 @@ namespace LexDesk.Repositories.Business;
 
 // The broker transports only event IDs. Recipient lists and message contents stay in PostgreSQL.
 internal sealed class NotificationWorker(IBusinessOutbox outbox, Uri broker, string queue,
-    ILogger<NotificationWorker> log) : BackgroundService
+    IWorkspaceNotifier notifier, ILogger<NotificationWorker> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -37,11 +37,19 @@ internal sealed class NotificationWorker(IBusinessOutbox outbox, Uri broker, str
             if (message.Body.Length != 16) { await receiver.BasicRejectAsync(message.DeliveryTag, false, ct); return; }
             try
             {
-                await outbox.DeliverAsync(new Guid(message.Body.Span), ct);
+                // Only signal after the inbox transaction commits. A failed push
+                // can be retried without inserting a second message or incrementing delivery.
+                var id = new Guid(message.Body.Span);
+                if (await outbox.DeliverAsync(id, ct) is { } audience)
+                {
+                    await notifier.ChangedAsync(audience, ct);
+                    await outbox.PushedAsync(id, ct);
+                }
                 await receiver.BasicAckAsync(message.DeliveryTag, false, ct);
             }
-            catch when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                log.LogWarning("通知投递失败，将重试 ({Reason})", ex.GetType().Name);
                 await Task.Delay(500, ct);
                 await receiver.BasicNackAsync(message.DeliveryTag, false, true, ct);
             }

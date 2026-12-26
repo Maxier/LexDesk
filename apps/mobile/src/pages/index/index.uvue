@@ -31,6 +31,9 @@ import type { Profile } from '../../platform/api'
 import { buttons } from '../../../../web/src/domain/operations'
 import { depositPending,financePending } from '../../../../web/src/domain/matterFlow'
 import { useWorkspace } from '../../useWorkspace'
+// #ifdef H5
+import LiveStatus from './LiveStatus.uvue'
+// #endif
 import { useDisplay } from '../../useDisplay'
 import { approvals } from '../../business'
 import type { Row } from '../../business'
@@ -43,7 +46,7 @@ const {
   puzzleX, note, decision, archiveTicks, action, edit, extension, uploadState,
   rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, resetPuzzle, signIn,
   signOut, endSession, pickAction, submitAction, beginCorrection, resubmit, readMessage, preview, transfer, attach,
-  unattach, list,
+  unattach, list, loading, syncFromPush,
 } = useWorkspace()
 
 const { systemInsets, largeText, refreshDisplay } = useDisplay()
@@ -640,6 +643,8 @@ onMounted(start)
   <view :class="['workspace','theme-'+appearance,{'large-text':largeText}]" :style="{ '--reader-size': systemInsets.size+'px' }">
     <!-- #ifdef H5 -->
     <text class="reader-probe" aria-hidden="true">M</text>
+    <LiveStatus v-if="me" :key="me.id" :sync="syncFromPush"
+      :paused="loading || processing || !!action || !!uploadState || (!isMain() && screen !== 'messages')"/>
     <!-- #endif -->
     <view v-if="startup" class="startup" :style="{paddingTop:(systemInsets.top+24)+'px'}">
       <text class="meta" role="status">正在加载…</text>

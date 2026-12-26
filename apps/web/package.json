@@ -13,6 +13,7 @@
     "@ant-design/pro-components": "3.1.15-9",
     "@form-create/ant-design-vue": "3.3.6",
     "@form-create/antd-designer": "3.6.0",
+    "@microsoft/signalr": "10.0.11",
     "@rc-component/motion": "1.4.0",
     "@xyflow/react": "^12.12.1",
     "ant-design-vue": "4.2.6",

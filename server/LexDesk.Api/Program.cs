@@ -1,6 +1,7 @@
 using LexDesk.Api.Data;
 using LexDesk.Api.Filters;
 using LexDesk.Api.Identity;
+using LexDesk.Api.Realtime;
 using LexDesk.Repositories;
 using LexDesk.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -40,6 +41,8 @@ builder.Services.AddHttpClient<LexDesk.Services.Abstractions.ISealService, LexDe
     client.MaxResponseContentBufferSize = 160 * 1024 * 1024;
 });
 builder.AddIdentityModule();
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<IWorkspaceNotifier, WorkspaceNotifier>();
 builder.Services.AddHttpClient("schedule-push", client => client.Timeout = TimeSpan.FromSeconds(10)).RemoveAllLoggers();
 builder.Services.AddSingleton<LexDesk.Api.Mobile.SchedulePush>();
 builder.Services.AddHostedService<LexDesk.Api.Mobile.ScheduleReminderWorker>();
@@ -61,6 +64,7 @@ if (args is ["migrate"] or ["seed-dev"])
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use(WorkspaceHub.PrepareAsync);
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/auth"))
@@ -68,4 +72,9 @@ app.Use(async (context, next) =>
     await next();
 });
 app.MapControllers();
+app.MapHub<WorkspaceHub>(WorkspaceHub.Path, options =>
+{
+    options.CloseOnAuthenticationExpiration = true;
+    options.LongPolling.PollTimeout = TimeSpan.FromSeconds(45);
+});
 app.Run();

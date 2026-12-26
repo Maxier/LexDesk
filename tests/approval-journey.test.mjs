@@ -18,6 +18,96 @@ const active={plan,state:'审批中',current:'finance',pending:['财务乙'],act
   action('提交','提交开函','本人'),action('通过','押金核验','财务甲','已核实'),action('改派','押金核验','管理员','调岗'),
 ]}
 const source=row('letters',{instanceId:'123',approvalNode:'押金核验'})
+const {progressFor,invalidateApprovalProgress}=await vite.ssrLoadModule('/src/domain/approvalProgress.ts')
+test('同一详情提前读取一次，切换标签时复用，手动刷新失败不保留旧审批意见',async()=>{
+  let calls=0, fail=false
+  const load=async id=>{
+    calls++
+    assert.equal(id,'123')
+    if(fail) throw new Error('已无查看权限')
+    return active
+  }
+  const progress=progressFor(s,p.id,'123',load)
+  assert.equal(calls,0)
+  const first=progress.read()
+  const close=progress.observe(()=>{})
+  await first
+  assert.equal(calls,1)
+  assert.equal(progress.snapshot().trace,active)
+  close()
+  const same=progressFor(s,p.id,'123',load)
+  assert.equal(same,progress)
+  await same.read()
+  assert.equal(calls,1)
+  fail=true
+  const reload=same.read(true)
+  assert.equal(same.snapshot().trace,active)
+  await reload
+  assert.equal(same.snapshot().trace,undefined)
+  assert.equal(same.snapshot().error,'已无查看权限')
+  fail=false
+  await same.read()
+  assert.equal(calls,3)
+  assert.equal(same.snapshot().trace,active)
+})
+test('审批进度按工作台会话、人员和实例隔离，超时后按需重取',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100})
+  const session={rows:[]}
+  let calls=0
+  const load=async()=>{calls++; return active}
+  const progress=progressFor(session,p.id,'123',load)
+  await progress.read()
+  for(const other of [progressFor(session,'other','123',load),progressFor(session,p.id,'456',load),progressFor({rows:[]},p.id,'123',load)])
+    assert.equal(other.snapshot().trace,undefined)
+  t.mock.timers.tick(30000)
+  assert.equal(calls,1)
+  await progress.read()
+  assert.equal(calls,2)
+})
+test('重新校验审批权限失败时移除旧记录，未打开的实例不再复用上次结果',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  for (const status of [401,403]) {
+    const projection={rows:[]}
+    let denied=false
+    const load=async()=>{
+      if(denied) throw Object.assign(new Error('不可查看'),{status})
+      return active
+    }
+    const visible=progressFor(projection,p.id,'123',load)
+    const other=progressFor(projection,p.id,'456',load)
+    await Promise.all([visible.read(),other.read()])
+    const close=visible.observe(()=>{})
+    denied=true
+    invalidateApprovalProgress()
+    assert.equal(other.snapshot().trace,undefined)
+    t.mock.timers.tick(500)
+    await Promise.resolve()
+    assert.equal(visible.snapshot().trace,undefined)
+    assert.equal(visible.snapshot().error,'不可查看')
+    close()
+  }
+})
+test('推送合并刷新当前记录，丢弃过期响应，关闭后不再主动请求',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const pending=[]
+  const progress=progressFor({rows:[]},p.id,'123',()=>new Promise(resolve=>pending.push(resolve)))
+  const close=progress.observe(()=>{})
+  assert.equal(pending.length,1)
+  for(let i=0;i<10;i++) invalidateApprovalProgress()
+  t.mock.timers.tick(500)
+  assert.equal(pending.length,2)
+  const result={...active,state:'已通过'}
+  pending[1](result)
+  await Promise.resolve()
+  pending[0](active)
+  await Promise.resolve()
+  assert.equal(progress.snapshot().trace,result)
+  close()
+  invalidateApprovalProgress()
+  t.mock.timers.tick(500)
+  assert.equal(pending.length,2)
+  assert.equal(progress.snapshot().trace,undefined)
+})
 test('所有流程业务和自定义申请均按单据绑定，未提交的草稿及普通登记不出现入口',()=>{
   for (const kind of [...Object.keys(processNames),'applications','tasks']) {
     const r=row(kind,{instanceId:'123'})

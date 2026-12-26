@@ -1,31 +1,37 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Alert, Button, Spin, Typography } from 'antd'
+import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { Alert, Button, Skeleton, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { approvalInstance, recordJourney, journeyActor, journeyDisplay, type JourneyItem } from '../domain/approvalJourney'
 import type { ApprovalTrace } from '../domain/approvalPlan'
+import { progressFor } from '../domain/approvalProgress'
 import type { Row } from './catalog'
 import { useDemo } from './context'
 import { request } from './live'
 import './approvalTimeline.css'
 
-export function Journey({record,renderSnapshot}:{record:Row;renderSnapshot:(values:Row['data'])=>ReactNode}) {
+const inactive = () => () => {}
+const noTrace = () => undefined
+async function loadTrace(instance:string):Promise<ApprovalTrace> {
+  return (await request('approval/instances/'+encodeURIComponent(instance)+'/progress')).json()
+}
+
+// Start when an authorized detail opens, without waiting for a tab click.
+export function useProgress(record?:Row) {
+  const {s,p,live}=useDemo()
+  const instance=live && record ? approvalInstance(record) : ''
+  const progress=useMemo(()=>instance ? progressFor(s,p.id,instance,loadTrace) : undefined,[s,p.id,instance])
+  useEffect(()=>{void progress?.read()},[progress])
+  return progress
+}
+
+export function Journey({record,progress,renderSnapshot}:{
+  record:Row;progress:ReturnType<typeof useProgress>;renderSnapshot:(values:Row['data'])=>ReactNode
+}) {
   const current=useRef<HTMLLIElement>(null)
   const { s, live }=useDemo()
   const instance=live ? approvalInstance(record) : ''
-  const [retry,setRetry]=useState(0)
-  const key=JSON.stringify([instance,record.status,record.data.node,record.data.approvalNode,
-    record.data.candidateIds,record.history.length,retry])
-  const [result,setResult]=useState<{key:string;trace?:ApprovalTrace;error?:string}>()
-  useEffect(()=>{
-    if (!instance) return
-    const controller=new AbortController()
-    request('approval/instances/'+encodeURIComponent(instance)+'/progress',{signal:controller.signal})
-      .then(r=>r.json()).then(trace=>{if(!controller.signal.aborted)setResult({key,trace})})
-      .catch(e=>{if(!controller.signal.aborted)setResult({key,error:e.message || '暂时无法读取流程记录'})})
-    return ()=>controller.abort()
-  },[instance,key])
-  const ready=key===result?.key ? result : undefined
-  const reload=()=>setRetry(n=>n+1)
+  const ready=useSyncExternalStore(progress?.observe ?? inactive,progress?.snapshot ?? noTrace)
+  const reload=()=>{ void progress?.read(true) }
   function locateCurrent() {
     const el=current.current
     const body=el?.closest<HTMLElement>('.lex-drawer-body')
@@ -34,8 +40,8 @@ export function Journey({record,renderSnapshot}:{record:Row;renderSnapshot:(valu
     body.scrollTop+=offset-Math.max(60,body.clientHeight/3)
     el.focus({preventScroll:true})
   }
-  if (instance && !ready) return <div className="journey-loading"><Spin size="small"/>正在读取流程记录</div>
   if (ready?.error) return <Alert type="warning" showIcon title={ready.error} action={<Button onClick={reload}>重试</Button>}/>
+  if (instance && !ready?.trace) return <div role="status" aria-label="正在读取流程记录"><Skeleton active paragraph={{rows:3}}/></div>
   const view=recordJourney(s,record,ready?.trace)
   const {steps,state,reviewerLabel,pending}=journeyDisplay(view)
   const longPath=steps.findIndex(step=>step.tone==='current')>2

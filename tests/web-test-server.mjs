@@ -5,7 +5,7 @@ import { createServer, preview } from '../apps/web/node_modules/vite/dist/node/i
 // suite can still run from source, with an independent Vite dependency cache.
 export async function startWebTest(suite) {
   const dist = process.env.LEXDESK_WEB_DIST
-  const http = { host: '127.0.0.1', port: 0, proxy: { '/api': process.env.LEXDESK_URL } }
+  const http = { host: '127.0.0.1', port: 0, proxy: { '/api': { target:process.env.LEXDESK_URL, ws:true } } }
   const common = { configFile: false, logLevel: 'error' }
   const source = await createServer({
     ...common,

@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceProvider, ThemeMenu } from './Appearance'
+import ReleaseNotice from './ReleaseNotice'
+import { useWorkspaceEvents } from './useWorkspaceEvents'
 import { WorkspaceToolbar, WorkspaceSkipLink, WorkspaceStart } from './WorkspaceToolbar'
 import { Badge, Button, Card, Grid, Layout, Menu } from 'antd'
 import { BankOutlined } from '@ant-design/icons'
@@ -33,16 +35,12 @@ function Workbench({ user, logout, busy }: { user: Profile; logout: (allDevices?
     return !dirtyFlow.current || window.confirm('放弃尚未保存的流程更改？')
   }
   const [permissions,setPermissions] = useState<string[]>(user.permissions ?? [])
-  async function refreshPermissions() {
-    const response = await fetch('/api/auth/me',{cache:'no-store'})
+  async function refreshPermissions(signal?: AbortSignal) {
+    const response = await fetch('/api/auth/me',{cache:'no-store', signal})
     if (response.status === 401) { window.location.reload(); return }
     if (response.ok) setPermissions((await response.json()).permissions ?? [])
   }
-  useEffect(()=>{
-    const refresh = () => { void refreshPermissions().catch(()=>{}) }
-    window.addEventListener('focus',refresh)
-    return ()=>window.removeEventListener('focus',refresh)
-  },[])
+  useWorkspaceEvents(user.id, busy || page === 'flows', refreshPermissions)
   const canManageSettings = permissions.includes('roles.manage')
   const pages = [
     { key: 'home', label: '工作台' },
@@ -80,6 +78,7 @@ function Workbench({ user, logout, busy }: { user: Profile; logout: (allDevices?
 
   return <Layout className="shell">
     <WorkspaceSkipLink />
+    <ReleaseNotice />
     <Layout.Sider width={compact ? '100%' : 200} className="sidebar">
       <div className="brand"><BankOutlined aria-hidden="true" />LexDesk</div>
       <nav aria-label="主导航">

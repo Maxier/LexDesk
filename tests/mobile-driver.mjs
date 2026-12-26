@@ -16,7 +16,7 @@ export async function start() {
       configFile: false,
       build: { outDir: resolve(dir) },
       logLevel: 'error',
-      preview: { host: '127.0.0.1', port: 0, proxy: { '/api': api } },
+      preview: { host: '127.0.0.1', port: 0, proxy: { '/api': {target:api, ws:true} } },
     })
     servers.push(server)
     return 'http://127.0.0.1:' + server.httpServer.address().port
