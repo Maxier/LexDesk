@@ -35,5 +35,14 @@ if find "$stage" \( -type l -o -name '.env*' -o -name '*.pfx' -o -name '*.key' -
     exit 1
 fi
 tar -C "$stage" -czf "$out/demo-linux-x64.tar.gz" web mobile api intake-flow form-designer document-converter runtimes.sha256
+# Validate the actual payload with the same parser and runtime policy as the host.
+python3 -B - "$out/demo-linux-x64.tar.gz" "$sha" <<'PY'
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(0, 'infra/demo')
+from receive import unpack
+with tempfile.TemporaryDirectory() as work:
+    unpack(Path(sys.argv[1]), Path(work), sys.argv[2])
+PY
 (cd .local/qa-mp && zip -qr "$out/mp-weixin.zip" .)
 (cd "$out" && sha256sum demo-linux-x64.tar.gz mp-weixin.zip > SHA256SUMS && sha256sum -c SHA256SUMS)

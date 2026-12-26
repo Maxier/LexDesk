@@ -22,6 +22,8 @@ jobs:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
+    env:
+      LEXDESK_TEST_MINIO_IMAGE: lexdesk-ci-minio:local
     concurrency:
       group: checks-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -50,8 +52,25 @@ jobs:
           for app in apps/web apps/mobile; do
             npm --prefix "$app" ci --prefer-offline --no-audit --no-fund
           done
+          node -e "require('./apps/mobile/node_modules/@dcloudio/uts-linux-x64-gnu')"
+          python3 -B infra/demo/test_receive.py -v
           node scripts/build-domain.mjs
           git diff --exit-code -- server/LexDesk.Services/Business/domain.js
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: storage
+        with:
+          path: .local/ci-minio.tar
+          key: test-storage-linux-x64-${{ hashFiles('infra/ci/minio.Dockerfile') }}
+      - name: Prepare isolated storage from pinned upstream sources
+        run: |
+          set -euo pipefail
+          mkdir -p .local
+          if [[ "${{ steps.storage.outputs.cache-hit }}" == true ]]; then
+            docker load -i .local/ci-minio.tar
+          else
+            docker build -t "$LEXDESK_TEST_MINIO_IMAGE" -f infra/ci/minio.Dockerfile infra/ci
+            docker save -o .local/ci-minio.tar "$LEXDESK_TEST_MINIO_IMAGE"
+          fi
       - name: Start disposable PostgreSQL, Redis and RabbitMQ
         run: |
           set -euo pipefail
@@ -60,7 +79,7 @@ jobs:
           password=$(openssl rand -hex 32)
           echo "::add-mask::$password"
           printf 'LEXDESK_DB_PASSWORD=%s\n' "$password" > .local/postgres.env
-          docker compose --env-file .local/postgres.env -f infra/compose.yaml up -d --wait database cache broker
+          docker compose --env-file .local/postgres.env -f infra/compose.yaml up -d --wait database cache broker minio
       - name: Run all stages including OCR, desktop, mobile and concurrent workflows
         run: pwsh -NoProfile -File scripts/test-all.ps1 -BrowserExecutable "$(command -v google-chrome)"
       - name: Summarize regression stages

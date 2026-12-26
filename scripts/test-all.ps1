@@ -99,7 +99,10 @@ try {
 
     # A changed converter image must be recreated once, before two suites try to replace it.
     docker @compose up -d --no-build --wait minio conversion-gateway *> "$report/shared-services.log"
-    if ($LASTEXITCODE) { throw "Shared test service startup failed. See $report/shared-services.log" }
+    if ($LASTEXITCODE) {
+        Get-Content -LiteralPath "$report/shared-services.log" -Tail 30 | ForEach-Object { Write-Host "[shared] $_" }
+        throw "Shared test service startup failed. See $report/shared-services.log"
+    }
 
     # Each suite has a private API address, database, storage bucket and build directory.
     # Use separate processes to isolate environment variables, including temporary passwords.

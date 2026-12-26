@@ -33,6 +33,9 @@ try {
         [IO.Compression.ZipFile]::ExtractToDirectory("$work/source.zip", $work, [Text.Encoding]::UTF8)
         Push-Location $work
         try {
+            $python = if ($IsWindows) { 'python' } else { 'python3' }
+            & $python -B infra/demo/test_receive.py
+            if ($LASTEXITCODE) { throw 'Deployment safety tests failed.' }
             foreach ($app in 'apps/web','apps/mobile') {
                 & $npm --prefix $app ci --no-audit --no-fund --prefer-offline --replace-registry-host=always --registry=https://registry.npmjs.org
                 if ($LASTEXITCODE) { throw "Install failed for $app." }
