@@ -136,6 +136,8 @@ try {
         if ($LASTEXITCODE) { throw 'Concurrent workflow verification failed.' }
         Get-Content tests/verify-concurrency.sql -Raw | docker @compose exec -T database psql -Xq -v ON_ERROR_STOP=1 -U lexdesk -d $dbName
         if ($LASTEXITCODE) { throw 'Concurrent posting verification failed.' }
+        node --test tests/numbering-concurrency.test.mjs
+        if ($LASTEXITCODE) { throw 'Concurrent number allocation verification failed.' }
         Write-Output 'Verified concurrent signatures, stamps, decisions, command completion and payments in PostgreSQL.'
         return
     }

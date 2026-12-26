@@ -386,6 +386,37 @@ test('十人并发更改同一客户电话，防止旧值互相覆盖',async()=>
   assert.equal((await record(customer.id)).data.phone,'1380000001'+winner.i)
 })
 
+test('十个账号按相同自定义格式受案和开函，全所不重号且原件与签发一致',async()=>{
+  const parameters=JSON.stringify({
+    code:'诉',yearFormat:'YY',width:5,start:501,reset:'yearly',pattern:'{律所前缀}~{业务代字}〔{年份}〕第{流水号}号',
+  })
+  for (const [type,applies] of [['案号','民事受案'],['函号','刑事公函']]) {
+    const title='跨业务统一格式'+applies
+    await command(admin,'settings',save('rules',{title,type,value:'测试律',applies,parameters,effective:'2000-01-01'},false))
+    await command(admin,'settings',action((await sourceByTitle('rules',title)).id,'发布版本'))
+  }
+  const expected=(date,i)=>'测试律~诉〔'+date.slice(2,4)+'〕第'+String(501+i).padStart(5,'0')+'号'
+  const prefix='同格式受案'
+  await batchCommands('十人自定义受案取号','cases',(u,i)=>save('intake',{title:prefix+i,type:'民事'},false))
+  const drafts=await Promise.all(users.map(async (u,i)=>(await rows(u)).find(r=>r.kind==='intake' && r.title===prefix+i)))
+  const intakeNos=drafts.map(r=>r.data.intakeNo)
+  assert.deepEqual([...intakeNos].sort(),drafts.map((r,i)=>expected(r.date,i)))
+  const letters='同格式开函'
+  await batchCommands('十人自定义开函','letters',(u,i)=>save('letters',letter(letters+i,'委托人'+i)))
+  await crossApprove(await locate('letters',letters),'十人自定义开函终审')
+  const issued=await locate('letters',letters)
+  const letterNos=issued.map(r=>r.data.letterNo)
+  assert.equal(new Set([...intakeNos,...letterNos]).size,2*size)
+  assert.deepEqual([...letterNos].sort(),issued.map((r,i)=>expected(r.data.letterDate,i+size)))
+  for (const r of issued) {
+    assert.match(r.data.materials,/^测试律_诉[^~、]+\.docx~[\da-f-]+$/)
+    const xml=strFromU8(unzipSync(await attachment(r.data.materials))['word/document.xml'])
+    assert.ok(xml.includes(r.data.letterNo))
+  }
+  await batchCommands('十人自定义公函登记签发','letters',(u,i)=>action(issued[i].id,'登记签发'))
+  assert.deepEqual((await locate('letters',letters)).map(r=>r.data.issuedNo),letterNos)
+})
+
 test('会签末位人员停用，已签人员不能代签，改派替班人员后才能办结',async()=>{
   const title='会签末位改派'
   await command(admin,'office',officeRequest(title))

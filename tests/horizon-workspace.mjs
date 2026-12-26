@@ -121,6 +121,21 @@ try {
   await page.waitForURL('**#/work/calendar')
   await page.locator('.schedule-calendar').waitFor()
   await checkWidth(320)
+  // These settings pages should share both edges of the workspace on wide displays.
+  await page.goto(base + '/?mode=demo#/settings/departments')
+  const edges = selector => page.locator(selector).evaluate(el => {
+    const { left, right } = el.getBoundingClientRect()
+    return [Math.round(left), Math.round(right)]
+  })
+  await page.locator('.settings-split').waitFor()
+  await checkWidth(2048)
+  const departmentEdges = await edges('.settings-split')
+  await page.goto(base + '/?mode=demo#/settings/firmProfile')
+  await page.locator('.firm-profile-grid').waitFor()
+  await checkWidth(2048)
+  for (const selector of ['.firm-settings', '.firm-profile-grid', '.firm-profile-footer']) {
+    assert.deepEqual(await edges(selector), departmentEdges, selector + ' should align with department management')
+  }
   assert.deepEqual(errors, [])
   console.log('Passed default theme, week view, records, navigation, approvals, search, theme persistence and responsive layouts.')
 } finally {

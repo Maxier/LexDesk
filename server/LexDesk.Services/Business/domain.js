@@ -719,6 +719,92 @@ var Workspace = (() => {
     return rows;
   }
 
+  // apps/web/src/domain/numbering.ts
+  var intakeScopes = ["民事受案", "刑事受案", "行政受案"];
+  var letterScopes = ["民事公函", "刑事公函"];
+  var isNumberRule = (type) => ["案号", "函号", "档号"].includes(type);
+  var isSpecialNumber = (type, scope) => type === "案号" && intakeScopes.includes(scope) || type === "函号" && letterScopes.includes(scope);
+  function defaultNumberConfig(type, scope = "全所") {
+    const special = isSpecialNumber(type, scope);
+    const code = special ? scope[0] + (type === "案号" ? "代" : "") : "";
+    const pattern = type === "案号" ? "（{年份}）{律所前缀}" + (special ? "{业务代字}" : "") + "字第{流水号}号" : special ? "{律所前缀}{业务代字}字（{年份}）第{流水号}号" : "{律所前缀}-{年份}-{流水号}";
+    return { code, yearFormat: "YYYY", width: special ? 3 : 4, start: 1, reset: "yearly", pattern };
+  }
+  var unsafe = /[\x00-\x1f\\/:*?"<>|]/;
+  var token = /\{(年份|律所前缀|业务代字|流水号)\}/g;
+  function numberRuleError(prefix, config) {
+    if (!prefix?.trim() || prefix.trim().length > 48 || unsafe.test(prefix) || /[{}]/.test(prefix))
+      return "编号前缀须为 1 至 48 个字符，不可包含占位符或文件名非法字符";
+    if (!config || typeof config.code !== "string" || !/^[\u4e00-\u9fffA-Za-z0-9]{0,24}$/.test(config.code))
+      return "编号业务代字最多 24 个汉字、英文字母或数字";
+    if (!["YYYY", "YY"].includes(config.yearFormat) || !["yearly", "continuous"].includes(config.reset))
+      return "请选择编号年份格式和重置周期";
+    if (!Number.isInteger(config.width) || config.width < 1 || config.width > 10) return "流水号位数须为 1 至 10 的整数";
+    if (!Number.isInteger(config.start) || config.start < 1 || config.start > 999999999) return "起始流水号须为 1 至 999999999 的整数";
+    const { pattern } = config;
+    if (typeof pattern !== "string" || !pattern || pattern !== pattern.trim() || pattern.length > 96 || unsafe.test(pattern))
+      return "编号格式须为 1 至 96 个字符，不可有首尾空格或文件名非法字符";
+    if (/[{}]/.test(pattern.replace(token, ""))) return "编号格式含有不支持的占位符";
+    for (const [key, required2] of [["律所前缀", true], ["流水号", true], ["年份", config.reset === "yearly"], ["业务代字", !!config.code]]) {
+      const count = pattern.split("{" + key + "}").length - 1;
+      if (required2 && !count) return "编号格式需要包含 {" + key + "}";
+      if (count > 1) return "编号格式中的 {" + key + "} 只能出现一次";
+    }
+    return "";
+  }
+  function parseNumberConfig(type, scope, parameters) {
+    if (!parameters?.trim()) return defaultNumberConfig(type, scope);
+    let config;
+    try {
+      config = JSON.parse(parameters);
+    } catch {
+      throw Error("编号设置无效，请重新配置");
+    }
+    const error = numberRuleError("律", config);
+    if (error) throw Error(error);
+    return config;
+  }
+  function formatNumber(prefix, config, year, serial = config.start) {
+    const parts = {
+      "律所前缀": prefix.trim(),
+      "业务代字": config.code,
+      "年份": config.yearFormat === "YY" ? year.slice(-2) : year,
+      "流水号": String(serial).padStart(config.width, "0")
+    };
+    return config.pattern.replace(token, (_, key) => parts[key]);
+  }
+  function demoNumber(s, category, prefix, config, year) {
+    const series = category.startsWith("intake:") ? s.intakeSerials ||= {} : s.numberSerials ||= {};
+    const period = config.reset === "yearly" ? year : "*";
+    const key = category + ":" + period;
+    const used = new Set(s.retiredIntakeNos);
+    let last = Math.max(series[key] || 0, config.start - 1);
+    const [before, after] = config.pattern.split("{流水号}").map((pattern) => formatNumber(prefix, { ...config, pattern }, year));
+    for (const row2 of s.rows) {
+      const d = row2.data;
+      for (const value of [d.intakeNo, d.caseNo, d.letterNo, d.issuedNo, d.archiveNo, d.oldNo]) {
+        if (!value) continue;
+        used.add(value);
+        if (series[key] === void 0 && value.startsWith(before) && value.endsWith(after)) {
+          const digits = value.slice(before.length, value.length - after.length);
+          if (/^\d{1,12}$/.test(digits)) last = Math.max(last, Number(digits));
+        }
+      }
+    }
+    if (category.startsWith("intake:") && period !== "*") {
+      const legacy = "（" + year + "）";
+      for (const [oldKey, n] of Object.entries(s.intakeSerials || {}))
+        if (oldKey === legacy + category.slice(7) || oldKey.startsWith(legacy) && oldKey.endsWith(category.slice(7) + "字第"))
+          last = Math.max(last, n);
+    }
+    let result;
+    do {
+      result = formatNumber(prefix, config, year, ++last);
+    } while (used.has(result));
+    series[key] = last;
+    return result;
+  }
+
   // apps/web/src/domain/firmIdentity.ts
   function hasFirmName(name2) {
     const clean = name2?.trim();
@@ -952,13 +1038,14 @@ var Workspace = (() => {
       return !matrix[page] || matrix[page].includes(action);
     });
   }
-  var rule = (s, type, defaultValue = "", scope = "") => {
+  function activeRule(s, type, scope = "", exact = false) {
     const legacyScope = type === "文书模板" ? { "会见函": "刑事会见函", "案件公函": "代理公函" }[scope] : void 0;
     const priority = (applies) => applies && applies === scope ? 2 : legacyScope && applies === legacyScope ? 1 : 0;
     return of(s, "rules").filter(
-      (r) => r.data.type === type && (!r.data.applies || r.data.applies === "全所" || priority(r.data.applies) > 0) && ["已生效", "历史版本"].includes(r.status) && r.data.effective <= day()
-    ).sort((a, b) => priority(b.data.applies) - priority(a.data.applies) || Number(b.data.version) - Number(a.data.version))[0]?.data.value ?? defaultValue;
-  };
+      (r) => r.data.type === type && (exact ? (r.data.applies || "全所") === (scope || "全所") : !r.data.applies || r.data.applies === "全所" || priority(r.data.applies) > 0) && ["已生效", "历史版本"].includes(r.status) && r.data.effective <= day()
+    ).sort((a, b) => priority(b.data.applies) - priority(a.data.applies) || Number(b.data.version) - Number(a.data.version))[0];
+  }
+  var rule = (s, type, defaultValue = "", scope = "") => activeRule(s, type, scope)?.data.value ?? defaultValue;
   var archiveSuggestions = {
     民事: ["诉辩文书", "证据材料", "庭审笔录", "裁判文书"],
     刑事: ["会见笔录", "阅卷笔录", "辩护意见", "裁判文书"],
@@ -971,34 +1058,37 @@ var Workspace = (() => {
     check(value, "请先在系统设置的业务规则与模板中发布「" + type + "」");
     return value;
   }
-  function nextNumber(s, field, prefix, suffix = "", width = 4) {
-    let max = 0;
-    for (const r of s.rows) {
-      const text = r.data[field] || (field === "letterNo" ? r.data.issuedNo : "") || "";
-      if (!text.startsWith(prefix) || !text.endsWith(suffix)) continue;
-      const n = text.slice(prefix.length, text.length - suffix.length);
-      if (/^\d{1,12}$/.test(n)) max = Math.max(max, Number(n));
-    }
-    return prefix + String(max + 1).padStart(width, "0") + suffix;
-  }
-  function archiveNumber(s) {
-    return nextNumber(s, "archiveNo", configured(s, "档号") + "-" + day().slice(0, 4) + "-");
+  function fixedNumber(s, category, prefix, year) {
+    return demoNumber(s, category, prefix, { ...defaultNumberConfig("函号"), pattern: "{律所前缀}〔{年份}〕{流水号}号" }, year);
   }
   var intakeCodes = { 民事: "民代", 刑事: "刑代", 行政: "行代" };
+  function numberSettings(s, type, scope = "") {
+    const special = isSpecialNumber(type, scope);
+    const data = activeRule(s, type, scope, special)?.data;
+    const prefix = data?.value?.trim() || (special ? s.firmProfile?.numberPrefix || "律" : "");
+    check(prefix, "请先在系统设置的业务规则与模板中发布「" + type + "」");
+    return { prefix, parameters: data?.parameters || "", scope: data?.applies || scope || "全所" };
+  }
+  function assignLocalNumber(s, category, type, scope, year) {
+    const settings = numberSettings(s, type, scope);
+    return demoNumber(
+      s,
+      category || "ordinary:" + settings.scope,
+      settings.prefix,
+      parseNumberConfig(type, settings.scope, settings.parameters),
+      year
+    );
+  }
+  function archiveNumber(s, source) {
+    if (liveIntakeStores.has(s)) {
+      return;
+    }
+    source.data.archiveNo = assignLocalNumber(s, "archive", "档号", "", day().slice(0, 4));
+  }
   function assignDemoIntakeNumber(s, r) {
     const code = intakeCodes[r.data.type];
     delete r.data.intakeNo;
-    if (!code) return;
-    const year = "（" + r.date.slice(0, 4) + "）";
-    const prefix = year + (s.firmProfile?.numberPrefix || "律") + code + "字第";
-    const counters = s.intakeSerials ||= {};
-    const key = year + code;
-    let n = counters[key] ?? Math.max(0, ...Object.entries(counters).filter(([k]) => k.startsWith(year) && k.endsWith(code + "字第")).map(([, v]) => v));
-    const taken = new Set(s.rows.filter((x) => x.kind === "intake").flatMap((x) => [x.data.intakeNo, x.data.caseNo]));
-    do {
-      r.data.intakeNo = prefix + String(++n).padStart(3, "0") + "号";
-    } while (taken.has(r.data.intakeNo));
-    counters[key] = n;
+    if (code) r.data.intakeNo = assignLocalNumber(s, "intake:" + code, "案号", r.data.type + "受案", r.date.slice(0, 4));
   }
   function archiveCompletionDay(r) {
     if (r.data.archivedDay) return r.data.archivedDay;
@@ -1099,16 +1189,16 @@ var Workspace = (() => {
   }
   function resolveParties(s, p, value, previous) {
     const clients = of(s, "clients");
-    return list(value).map((token) => {
-      if (token.startsWith("@client:")) {
-        const id = token.slice(8), client = get(s, id);
+    return list(value).map((token2) => {
+      if (token2.startsWith("@client:")) {
+        const id = token2.slice(8), client = get(s, id);
         const existing = previous.find((link) => link.id === id);
         if (existing) return existing;
         if (client?.kind !== "clients" || !access(s, p).menus.has("clients") || !canSee(s, p, client)) throw Error("该客户不可用");
         return { id, name: client.title };
       }
-      const matches = clients.filter((x) => x.title === token);
-      return matches.length === 1 && access(s, p).menus.has("clients") && canSee(s, p, matches[0]) ? { name: token, id: matches[0].id } : { name: token };
+      const matches = clients.filter((x) => x.title === token2);
+      return matches.length === 1 && access(s, p).menus.has("clients") && canSee(s, p, matches[0]) ? { name: token2, id: matches[0].id } : { name: token2 };
     });
   }
   function clientData(s, p, value, previous) {
@@ -1223,18 +1313,21 @@ var Workspace = (() => {
   var importLedgers = {
     intake: { type: "案件", reserved: ["intakeNo", "caseNo"] },
     letters: { type: "公函", reserved: ["letterNo", "issuedNo"] },
+    opinions: { type: "公函", reserved: ["issuedNo"] },
     contracts: { type: "合同", reserved: [] },
     seals: { type: "用印", reserved: ["issuedNo"] },
     archives: { type: "档案", reserved: ["archiveNo"] }
   };
-  var importType = (r) => r.kind === "imports" ? r.data.type : importLedgers[r.kind]?.type;
+  var importScope = (type) => ["案件", "公函", "用印", "档案"].includes(type) ? "所内编号" : type;
+  var importType = (r) => importScope(r.kind === "imports" ? r.data.type : importLedgers[r.kind]?.type);
   function importRowNumbers(r) {
     const numbers = (importLedgers[r.kind]?.reserved ?? []).map((key) => r.data[key]);
-    if (r.status !== "已删除") numbers.push(r.data.oldNo);
+    if (r.status !== "已删除" && (r.kind === "imports" || r.kind === "contracts" || r.kind === "intake" || r.data.importId))
+      numbers.push(r.data.oldNo);
     return numbers.filter(Boolean).map((no) => no.trim());
   }
   function importNumbers(s) {
-    const occupied = /* @__PURE__ */ new Set();
+    const occupied = new Set((s.retiredIntakeNos || []).map((no) => "所内编号	" + no));
     for (const row2 of s.rows) {
       const type = importType(row2);
       if (type) for (const no of importRowNumbers(row2)) occupied.add(type + "	" + no);
@@ -1244,7 +1337,9 @@ var Workspace = (() => {
   function importNumberTaken(s, data, current) {
     const number = data.oldNo?.trim();
     if (!number) return false;
-    return s.rows.some((row2) => row2.id !== current?.id && row2.id !== current?.data.posted && importType(row2) === data.type && importRowNumbers(row2).includes(number));
+    const scope = importScope(data.type);
+    if (scope === "所内编号" && s.retiredIntakeNos?.includes(number)) return true;
+    return s.rows.some((row2) => row2.id !== current?.id && row2.id !== current?.data.posted && importType(row2) === scope && importRowNumbers(row2).includes(number));
   }
   function postingFromImport(s, p, r) {
     const d = r.data, dateText = day(), caseId = r.caseId;
@@ -1374,8 +1469,18 @@ var Workspace = (() => {
       check(/^\d{1,3}$/.test(d.value), "笔录日期容差须填写 0 至 999 天");
     if (r.kind === "rules" && d.type === "归档材料")
       check(d.value?.split(/[、，,\n]/).some((item) => item.trim()), "请填写至少一项目录材料");
-    if (r.kind === "rules" && d.type === "首函押金")
-      check(Number.isFinite(Number(d.value)) && Number(d.value) >= 0, "首函押金须为非负金额");
+    if (r.kind === "rules" && isNumberRule(d.type)) {
+      const scope = d.applies || "全所";
+      check(d.type === "函号" || scope === "全所" || d.type === "案号" && intakeScopes.includes(scope), "请选择有效的编号适用范围");
+      const config = parseNumberConfig(d.type, scope, d.parameters);
+      const error = numberRuleError(d.value, config);
+      check(!error, error);
+    }
+    if (r.kind === "rules" && ["首函押金", "收费标准"].includes(d.type)) {
+      check(!d.applies || d.applies === "全所", "请使用全所收费规则");
+      if (d.type === "首函押金") check(/^\d{1,12}(\.\d{1,2})?$/.test(d.value.trim()), "首函押金须为非负金额，最多保留两位小数");
+      else check(d.value.trim(), "请填写收费标准");
+    }
   }
   function directorySync(s, r) {
     const people = of(s, "people");
@@ -1453,9 +1558,9 @@ var Workspace = (() => {
     if (kind === "imports") {
       v.oldNo = v.oldNo?.trim();
       check(v.oldNo, "请填写原台账编号");
-      const key = v.type + "	" + v.oldNo;
+      const key = importScope(v.type) + "	" + v.oldNo;
       const taken = batchNumbers ? batchNumbers.has(key) : importNumberTaken(s, v, old);
-      check(!taken, "该类型的原编号已存在，请核对业务台账");
+      check(!taken, "原编号已存在，请核对业务台账");
       batchNumbers?.add(key);
     }
     if (kind === "intake") {
@@ -1526,7 +1631,10 @@ var Workspace = (() => {
     }
     if (kind === "intake" && !r.data.caseNo && (before.type !== r.data.type || !r.data.intakeNo)) {
       delete r.data.intakeNo;
-      if (!liveIntakeStores.has(s)) assignDemoIntakeNumber(s, r);
+      if (!liveIntakeStores.has(s)) {
+        if (before.intakeNo) (s.retiredIntakeNos ||= []).push(before.intakeNo);
+        assignDemoIntakeNumber(s, r);
+      }
     }
     if (kind === "deposits") r.data.depositType ||= "公函押金";
     if (kind === "receipts" || kind === "invoices") {
@@ -1851,6 +1959,12 @@ var Workspace = (() => {
     if (liveIntakeStores.has(s) && !prior)
       check(routed, "请先在流程配置发布「" + process + "」的" + (r.team ? "适用" : "全所") + "流程，当前申请可先保存为草稿");
     const taskCase = r.kind === "intake" ? r.id : r.caseId;
+    const caseRule = r.kind === "intake" && !intakeCodes[d.type] && liveIntakeStores.has(s) ? prior?.data.casePrefix ? { prefix: prior.data.casePrefix, parameters: prior.data.caseParams || "" } : numberSettings(s, "案号") : void 0;
+    if (r.kind === "archives" && liveIntakeStores.has(s)) {
+      const settings = prior?.data.archivePrefix ? { prefix: prior.data.archivePrefix, parameters: prior.data.archiveParams || "" } : numberSettings(s, "档号");
+      d.archivePrefix = settings.prefix;
+      d.archiveParams = settings.parameters;
+    }
     if (liveIntakeStores.has(s) && (prior ? prior.data.engine === "flowable" : routed)) {
       const t3 = prior || insert(s, "tasks", r.title, "草稿", p, {}, taskCase, r.team);
       if (prior && prior.team !== r.team) t3.data.engineReroute = "1";
@@ -1865,8 +1979,10 @@ var Workspace = (() => {
         pendingVerification: "",
         snapshot: JSON.stringify(snapshot),
         formMaterials: d.formMaterials || "",
-        casePrefix: r.kind === "intake" && !intakeCodes[d.type] ? prior?.data.casePrefix || configured(s, "案号") : "",
-        archivePrefix: r.kind === "archives" ? prior?.data.archivePrefix || configured(s, "档号") : ""
+        casePrefix: caseRule?.prefix || "",
+        caseParams: caseRule?.parameters || "",
+        archivePrefix: r.kind === "archives" ? d.archivePrefix : "",
+        archiveParams: r.kind === "archives" ? d.archiveParams : ""
       });
       if (snapshot.applicationForm) t3.data.releaseId = JSON.parse(snapshot.applicationForm).definition.releaseId;
       requestIntake(t3, r, "提交");
@@ -2014,17 +2130,14 @@ var Workspace = (() => {
     }
     t2.status = "已通过";
     if (src.kind === "opinions") {
-      src.data.issuedNo = nextNumber(s, "issuedNo", "审意〔" + day().slice(0, 4) + "〕", "号");
+      src.data.issuedNo = fixedNumber(s, "opinion", "审意", day().slice(0, 4));
       src.data.issuedDay = day();
       src.data.reviewedBy = p.id;
     }
     if (src.kind === "letters" && src.data.letterBody) {
       const series = src.data.letterFormat === civilLetter ? "民" : "刑";
       src.data.letterDate = day();
-      const suffix = series + "字（" + src.data.letterDate.slice(0, 4) + "）第";
-      const pattern = new RegExp(suffix + "([0-9]{3,})号$");
-      const highest = s.rows.filter((r) => r.kind === "letters").reduce((max, r) => Math.max(max, Number(pattern.exec(r.data.letterNo || r.data.issuedNo || "")?.[1] || 0)), 0);
-      src.data.letterNo = (s.firmProfile?.numberPrefix || "律") + suffix + String(highest + 1).padStart(3, "0") + "号";
+      src.data.letterNo = assignLocalNumber(s, "letter:" + series, "函号", series + "事公函", src.data.letterDate.slice(0, 4));
       src.data.letterFirmName = s.firmProfile?.name || "明衡律师事务所";
       src.data.letterAddress = s.firmProfile?.address || "";
     }
@@ -2042,7 +2155,7 @@ var Workspace = (() => {
     }[src.kind] || "已通过";
     if (isTermination(src)) finishClosing(s, src, p);
     if (src.kind === "intake") {
-      src.data.caseNo = src.data.intakeNo || nextNumber(s, "caseNo", "（" + day().slice(0, 4) + "）" + configured(s, "案号") + "字第", "号");
+      src.data.caseNo = src.data.intakeNo || assignLocalNumber(s, "case", "案号", "", day().slice(0, 4));
       src.data.approved = day();
     }
     if (src.kind === "archives" && src.data.archiveSettlement) {
@@ -2052,7 +2165,7 @@ var Workspace = (() => {
       const c = requireCase(s, src);
       c.status = "已归档";
       src.data.archivedDay = day();
-      src.data.archiveNo = archiveNumber(s);
+      archiveNumber(s, src);
       src.data.frozen = JSON.stringify(
         of(s, "files").filter((x) => x.caseId === c.id).sort((a, b) => Number(a.data.order || 0) - Number(b.data.order || 0) || a.id.localeCompare(b.id)).map((x) => [x.title, x.data.version, x.data.category, x.id])
       );
@@ -2142,6 +2255,7 @@ var Workspace = (() => {
       }
       case "发布版本": {
         check(allowed(s, p, r.kind, "配置") && r.status === "草稿", "仅可发布配置草稿");
+        if (r.kind === "rules" && (isNumberRule(r.data.type) || ["首函押金", "收费标准"].includes(r.data.type))) validate(s, r);
         if (r.kind === "flows") {
           check(!liveIntakeStores.has(s) || r.data.process !== "受案", "请从受案审批设计发布版本");
           for (const node of stages(r.data, "999999999999"))
@@ -2289,7 +2403,7 @@ var Workspace = (() => {
           check(r.status === "待档案核验" && canOperate(s, p, "archivist") && v.signer?.trim(), "请由档案员核对纸质卷宗，并登记签字领导");
           const files = of(s, "files").filter((f) => f.caseId === c.id && f.status !== "已删除");
           check(archiveRequired(s, c.id, r).every((k) => has(v.check, k) && has(r.data.checklist, k) && files.some((f) => f.data.category === k)), "请逐项核验本案的必交材料");
-          r.data.archiveNo = archiveNumber(s);
+          archiveNumber(s, r);
           r.data.frozen = JSON.stringify(files.sort((a2, b) => Number(a2.data.order || 0) - Number(b.data.order || 0) || a2.id.localeCompare(b.id)).map((f) => [f.title, f.data.version, f.data.category, f.id]));
           for (const f of files) f.status = "已冻结";
           r.data.signer = v.signer.trim();
@@ -2338,20 +2452,16 @@ var Workspace = (() => {
           r.data.stampedFile = v.stampedFile;
         }
         if (r.kind === "letters" && r.data.letterNo) r.data.issuedNo = r.data.letterNo;
-        else if (["介绍信", "调查专用证明"].includes(r.data.type)) {
+        else if (liveIntakeStores.has(s)) {
+          if (!["介绍信", "调查专用证明"].includes(r.data.type)) numberSettings(s, "函号", r.data.type);
+        } else if (["介绍信", "调查专用证明"].includes(r.data.type)) {
           const series = r.data.type;
           const year = day().slice(0, 4);
-          const prefix = (series === "介绍信" ? "介" : "证") + "〔" + year + "〕";
-          const highest = s.rows.reduce((max, row2) => {
-            if (!["letters", "seals"].includes(row2.kind)) return max;
-            const serial = row2.data.issuedNo || "";
-            const match = serial.startsWith(prefix) && /^(\d+)号$/.exec(serial.slice(prefix.length));
-            return match ? Math.max(max, Number(match[1])) : max;
-          }, 0);
-          const seq = highest + 1;
+          const intro = series === "介绍信";
+          r.data.issuedNo = fixedNumber(s, intro ? "intro" : "proof", intro ? "介" : "证", year);
+          const seq = Number(r.data.issuedNo.split("〕")[1].slice(0, -1));
           Object.assign(r.data, { issueSeries: series, issueYear: year, issueSequence: String(seq) });
-          r.data.issuedNo = prefix + String(seq).padStart(4, "0") + "号";
-        } else r.data.issuedNo = nextNumber(s, "issuedNo", configured(s, "函号", r.data.type) + "-" + day().slice(0, 4) + "-");
+        } else r.data.issuedNo = assignLocalNumber(s, "", "函号", r.data.type, day().slice(0, 4));
         r.data.issuedDay = day();
         if (r.data.letterBody) r.data.template = r.data.letterBody;
         r.status = "已签发";

@@ -1,6 +1,4 @@
 .firm-settings {
-  max-width: 1320px;
-  margin-inline: auto;
   width: 100%;
   --setup-muted: var(--lex-secondary, #607087);
   --setup-border: var(--lex-line, #dfe5ed);
@@ -58,6 +56,13 @@
 .firm-rules { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
 .firm-rule-row { border-top: 1px solid var(--setup-border); margin-top: 18px; padding-top: 18px; }
 .firm-rule-row:first-child { margin: 0; padding: 0; border: none; }
+.firm-rule-info { min-width: 0; }
+.firm-rule-main > .ant-btn { flex-shrink: 0; }
+.firm-rule-meta { color: var(--setup-muted); margin-inline-start: 12px; font-size: 13px; font-weight: 400; }
+.firm-rule-info .firm-current { white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+.firm-rules .ant-card-extra { max-width: 65%; }
+.firm-rules .ant-card-extra .ant-btn { max-width: 100%; padding-inline-end: 0; }
+.firm-rules .ant-card-extra .ant-btn > span { overflow: hidden; text-overflow: ellipsis; }
 .firm-current { color: var(--setup-accent); margin-top: 6px; font-weight: 500; }
 .firm-draft {
   flex-wrap: wrap;
@@ -83,8 +88,6 @@
   display: grid;
   gap: 16px;
   width: 100%;
-  max-width: 1320px;
-  margin-inline: auto;
   container: profile / inline-size;
 }
 .firm-profile-grid,

@@ -53,24 +53,17 @@ final class OfficeLetter {
             """, (rs, i) -> new Letterhead(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBytes(4)), template,firm);
         requireName(head.name());
         String series = template.equals("civil") ? "民" : "刑";
-        String prefix = head.prefix() + series + "字（" + day.getYear() + "）第";
-        String number;
-        do {
-            Long serial = db.queryForObject("""
-                insert into oa_number_series(firm_id,category,number_year,last_number) values(?,?,?,1)
-                on conflict(firm_id,category,number_year) do update set last_number=oa_number_series.last_number+1
-                returning last_number
-                """, Long.class, firm, "letter:"+series, day.getYear());
-            number = prefix + String.format(Locale.ROOT,"%03d",serial) + "号";
-        } while (Boolean.TRUE.equals(db.queryForObject("""
-            select exists(select from oa_letter_request where firm_id=? and coalesce(extra_fields->>'letterNo',"issuedNo")=?)
-            """, Boolean.class, firm, number)));
+        String number = db.queryForObject("select oa_issue_number(?,?,?,?,NULL,?)",
+                String.class,firm,"letter:"+series,day.getYear(),head.prefix(),row.path("id").asText());
 
         byte[] contents = render(template, head.template(), Map.of("firmName",head.name(), "address",head.address(),
                 "number",number, "recipient",approved.path("recipient").asText(),
                 "body",approved.path("letterBody").asText(), "date",day.format(DateTimeFormatter.ofPattern("yyyy年M月d日")),
                 "phone",approved.path("lawyerPhone").asText(), "phone2",approved.path("secondPhone").asText("").trim()));
-        attach(db,firm,row,data,number + "-" + format + ".docx",contents);
+        // The attachment list uses '、' between files and '~' before the UUID.
+        // Normalize the filename only, keeping the printed number in the document and ledger.
+        String filename = number.replace('、','_').replace('~','_') + "-" + format + ".docx";
+        attach(db,firm,row,data,filename,contents);
         data.put("letterNo",number).put("letterDate",day.toString())
                 .put("letterFirmName",head.name()).put("letterAddress",head.address())
                 .put("letterTemplateCustom",head.template() == null ? "" : "1");

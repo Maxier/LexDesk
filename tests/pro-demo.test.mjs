@@ -782,6 +782,43 @@ test('旧版开函未传文书来源时保留上传的原件，无原件时按�
   assert.ok(send(s,'p1',generated))
   assert.match(get(s,generated).data.template,/致函/)
 })
+test('可视化编号校验和预览，发布后取号，历史及其他号段不得重复',async()=>{
+  const {defaultNumberConfig,numberRuleError,formatNumber}=await vite.ssrLoadModule('/src/domain/numbering.ts')
+  const cfg={...defaultNumberConfig('案号','民事受案'),code:'民诉',yearFormat:'YY',width:5,start:37,
+    pattern:'{律所前缀}{业务代字}〔{年份}〕第{流水号}号'}
+  assert.equal(numberRuleError('甲律',cfg),'')
+  assert.equal(formatNumber('甲律',cfg,'2027'),'甲律民诉〔27〕第00037号')
+  assert.equal(formatNumber('甲律',cfg,'2027',100003),'甲律民诉〔27〕第100003号')
+  for(const bad of [{pattern:'{律所前缀}{流水号}'},{pattern:cfg.pattern+'{流水号}'},{pattern:cfg.pattern+'{未知}'},
+    {width:0},{width:11},{start:0},{start:1.5},{reset:'monthly'},{yearFormat:'XXX'},{code:'!'}])
+    assert.ok(numberRuleError('甲律',{...cfg,...bad}),JSON.stringify(bad))
+  const s=seed(),year=day().slice(0,4)
+  const ruleData={title:'民事编号',type:'案号',applies:'民事受案',effective:day(),value:'甲律'}
+  const make=type=>write(s,'p1','intake',{title:'取号',type,team:'t1'})
+  const no=id=>get(s,id).data.intakeNo
+  for(const parameters of ['{','{}',JSON.stringify({...cfg,start:-1})])
+    assert.throws(()=>write(s,'p1','rules',{...ruleData,parameters}),/编号|流水号/)
+  const ruleId=write(s,'p1','rules',{...ruleData,parameters:JSON.stringify(cfg)})
+  const before=make('民事')
+  assert.match(no(before),/律民代字第/)
+  perform(s,'p1',ruleId,'发布版本')
+  const first=make('民事')
+  assert.equal(no(first),formatNumber('甲律',cfg,year))
+  get(s,'case0').data.archiveNo=formatNumber('甲律',cfg,year,38)
+  assert.equal(no(make('民事')),formatNumber('甲律',cfg,year,39))
+  assert.match(no(make('行政')),/律行代字第/)
+  const future=write(s,'p1','rules',{...ruleData,value:'将来',effective:'2099-01-01',parameters:JSON.stringify(cfg)})
+  perform(s,'p1',future,'发布版本')
+  assert.equal(no(make('民事')),formatNumber('甲律',cfg,year,40))
+  assert.equal(no(first),formatNumber('甲律',cfg,year))
+})
+test('首函押金仅允许非负金额，收费标准保留独立文本',()=>{
+  const s=seed()
+  const create=(type,value)=>write(s,'p1','rules',{title:type,type,value,applies:'全所',effective:day()})
+  for(const bad of ['-2','1.005','1e3','100元'])assert.throws(()=>create('首函押金',bad),/押金/)
+  assert.equal(get(s,create('首函押金','0')).data.value,'0')
+  assert.equal(get(s,create('收费标准','分阶段按合同约定收取')).data.value,'分阶段按合同约定收取')
+})
 test('启用引导只统计已生效规则，零押金有效，编号示例对应实际格式',async()=>{
   const {setupProgress}=await vite.ssrLoadModule('/src/domain/firmSetup.ts')
   const {ruleExample}=await vite.ssrLoadModule('/src/domain/firmIdentity.ts')

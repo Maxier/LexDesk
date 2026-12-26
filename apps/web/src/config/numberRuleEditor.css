@@ -1,0 +1,50 @@
+.number-rule-editor .ant-input-number {
+  width: 100%;
+}
+.number-rule-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+.number-rule-tokens .ant-btn {
+  font-size: 12px;
+}
+.number-rule-tokens .ant-btn-link {
+  margin-inline-start: auto;
+  padding-inline: 0;
+}
+.number-rule-result {
+  display: grid;
+  grid-template-columns: calc(9em - 12px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--drawer-muted);
+  padding: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--lex-accent, #1677ff) 7%, transparent);
+}
+.number-rule-result span:first-child {
+  font-size: 13px;
+}
+.number-rule-result span:last-child {
+  grid-column: -2 / -1;
+  font-size: 12px;
+}
+.number-rule-result .number-rule-preview {
+  padding: 0;
+  color: var(--lex-accent, #1677ff);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.number-rule-result .number-rule-preview[data-invalid="true"] {
+  color: var(--drawer-ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+@media (max-width: 480px) {
+  .number-rule-result { grid-template-columns: minmax(0, 1fr); }
+}

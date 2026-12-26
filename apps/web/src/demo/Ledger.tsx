@@ -728,7 +728,7 @@ export function Ledger() {
             setShowImport(false)
         }}
       >
-        <p>历史样表按类型和原编号去重，加入后逐行核实。</p>
+        <p>案件、公函、用印和档案共用编号，合同和押金期初分别查重。加入后请逐行核实。</p>
       </Modal>
     </div>
   )

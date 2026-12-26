@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { BankOutlined, FileWordOutlined, NumberOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Form, Input, Select, Space, Tabs, Upload } from 'antd'
 import { FirmGuide, FirmRules } from './FirmSetup'
-import { hasFirmName } from '../domain/firmIdentity'
+import { hasFirmName, ruleExample } from '../domain/firmIdentity'
+import { activeRule } from '../domain/model'
 import { useDemo } from '../demo/context'
 import { ApiError, csrf, request } from '../demo/live'
 import type { FirmProfile } from '../domain/catalog'
@@ -69,6 +70,8 @@ export default function FirmProfilePanel({permissions}: {permissions?: string[]}
   const conflict = notice === 'conflict' || (base !== undefined && base !== revision)
   const locked = !!busy || conflict || !!notice
   const year = day().slice(0, 4)
+  const civil = activeRule(s,'案号','民事受案',true)?.data
+  const criminal = activeRule(s,'函号','刑事公函',true)?.data
   const prefix = (Form.useWatch('numberPrefix', form) ?? initial.numberPrefix).trim()
   const province = Form.useWatch('province', form) ?? initial.province
   const city = Form.useWatch('city', form) ?? initial.city
@@ -201,13 +204,17 @@ export default function FirmProfilePanel({permissions}: {permissions?: string[]}
             { required: true, message: '请填写编号前缀' },
             { pattern: /^[\u4e00-\u9fffA-Za-z0-9]{1,24}$/, message: '请输入 1 至 24 个汉字、英文字母或数字' },
           ]}>
-            <Input maxLength={24} placeholder="民、刑、行受案及三种自动生成的公函共用" />
+            <Input maxLength={24} placeholder="未单独设置编号规则时使用" />
           </Form.Item>
           <div className="firm-profile-preview" aria-live="polite">
-            <span>受案示例</span><span>（{year}）<b>{prefix || '…'}</b>民代字第001号</span>
-            <span>公函示例</span><span><b>{prefix || '…'}</b>刑字（{year}）第001号</span>
+            <span>民事受案</span><span>{civil
+              ? ruleExample('案号',civil.value,year,'民事受案',civil.parameters)
+              : <>（{year}）<b>{prefix || '…'}</b>民代字第001号</>}</span>
+            <span>刑事公函</span><span>{criminal
+              ? ruleExample('函号',criminal.value,year,'刑事公函',criminal.parameters)
+              : <><b>{prefix || '…'}</b>刑字（{year}）第001号</>}</span>
           </div>
-          <p className="firm-rule-note">适用于民事、刑事、行政受案和三种自动生成的公函。其他号段请在「编号与收费」中设置。</p>
+          <p className="firm-rule-note">示例按起始流水号展示。已在「编号与收费」单独设置并生效的类型，沿用各自的规则，不受此处前缀影响。</p>
         </Card>
 
         <Card id="firm-templates" className="settings-panel" title={<Space><FileWordOutlined />公函模板</Space>}>

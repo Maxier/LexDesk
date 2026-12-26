@@ -30,6 +30,8 @@ import {
   type Store,
 } from './catalog'
 import { FormFields } from '../config/FormFields'
+import { FeeRuleEditor, NumberRuleEditor } from '../config/NumberRuleEditor'
+import { intakeScopes, isNumberRule, isSpecialNumber, letterScopes, parseNumberConfig, type NumberConfig } from '../domain/numbering'
 import { designedFormWidth } from '../config/DesignedFormDrawer'
 import { businessForm, type Submission } from '../domain/applicationForm'
 import { clearHiddenIntakeFields, intakeFieldRequired, intakeFieldShown, personalIntakeLabel } from '../domain/intakeForm'
@@ -41,7 +43,7 @@ import { RecordDrawer, RecordSections, type RecordSection } from './RecordLayout
 import RolePagePermissions from './RolePagePermissions'
 import RoleMemberPicker from '../config/RoleMemberPicker'
 import { useDemo } from './context'
-import { archiveCategories, archiveRequired, partyLinks, access, assignableTeams, canSee, label, of, recordNumber, rule, save, submit } from './model'
+import { archiveCategories, archiveRequired, partyLinks, access, activeRule, assignableTeams, canSee, label, of, recordNumber, rule, save, submit } from './model'
 import { leaveDetails, leaveFieldShown } from '../domain/leave'
 import { calculatorNames, parameterHelp } from '../domain/calculationRule'
 import { day } from './seed'
@@ -397,6 +399,17 @@ export interface EditorState {
   row?: Row
   defaults?: Data
 }
+const isFeeRule = (type: string) => type === '首函押金' || type === '收费标准'
+
+function ruleFields(s: Store, type: string, scope: string, source?: Data) {
+  const data = source ?? activeRule(s, type, scope, true)?.data
+  if (isFeeRule(type)) return { value: data?.value }
+  return {
+    value: data?.value || (isSpecialNumber(type, scope) ? s.firmProfile?.numberPrefix || '律' : ''),
+    numberConfig: parseNumberConfig(type, scope, data?.parameters),
+  }
+}
+
 export function Editor({ state, open, afterOpenChange, close }: { state: EditorState; close: () => void } & OverlayMotion) {
   const { s, p, live, firmName, commit } = useDemo(),
     [form] = Form.useForm(),
@@ -448,6 +461,15 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
           : undefined
         : f.key === 'team' ? v || '' : v || undefined
   }
+  if (kind === 'rules') {
+    const type = String(initial.type)
+    if (isNumberRule(type) || isFeeRule(type)) {
+      initial.applies ||= '全所'
+      Object.assign(initial, ruleFields(s, type, String(initial.applies), row?.data ?? state.defaults))
+    }
+  }
+  const ruleDrafts = useRef(new Map<string, {value: string; numberConfig?: NumberConfig}>())
+  const ruleScope = useRef(String(initial.applies || '全所'))
   if (kind==='letters') {
     initial.documentMode ||= '模板生成'
     if (!row && !state.defaults?.letterFormat) {
@@ -481,7 +503,28 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
       if (kind === 'archives') form.setFieldValue('checklist',archiveRequired(s,changes.caseId || ''))
     }
     if (kind==='office' && 'day' in changes && (!form.getFieldValue('leaveEnd') || form.getFieldValue('leaveEnd') < changes.day!)) form.setFieldValue('leaveEnd',changes.day)
-    if (kind==='rules' && 'applies' in changes) form.setFieldValue('parameters','')
+    if (kind === 'rules' && ('type' in changes || 'applies' in changes)) {
+      const oldType = String(businessType || '')
+      const nextType = 'type' in changes ? changes.type || '' : oldType
+      if (isNumberRule(oldType) || isFeeRule(oldType)) {
+        // Preserve unfinished formats if the administrator switches between series.
+        ruleDrafts.current.set(oldType + ':' + ruleScope.current, {
+          value: form.getFieldValue('value'), numberConfig: isNumberRule(oldType) ? form.getFieldValue('numberConfig') : undefined,
+        })
+      }
+      if ('type' in changes) {
+        const applies = isNumberRule(nextType) || isFeeRule(nextType) ? '全所' : undefined
+        form.setFieldsValue({ value: undefined, applies, parameters: '', basis: '' })
+      } else form.setFieldValue('parameters', '')
+      const scope = form.getFieldValue('applies') || '全所'
+      const oldTitle = isSpecialNumber(oldType, ruleScope.current) ? ruleScope.current : oldType
+      if (nextType && [oldTitle + '规则', oldType + '规则'].includes(form.getFieldValue('title')))
+        form.setFieldValue('title', (isSpecialNumber(nextType, scope) ? scope : nextType) + '规则')
+      ruleScope.current = scope
+      if (isNumberRule(nextType) || isFeeRule(nextType)) {
+        form.setFieldsValue(ruleDrafts.current.get(nextType + ':' + scope) ?? ruleFields(s, nextType, scope))
+      }
+    }
     if ('documentMode' in changes) setDocumentMode(changes.documentMode)
     if (kind==='letters') {
       if ('recipient' in changes) recipientState.current.automatic=''
@@ -543,6 +586,16 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     if (kind === 'archives' && f.key === 'checklist')
       return {...f,options:archiveCategories(s,caseId,row?.caseId===caseId ? row : undefined)}
     if (kind !== 'rules') return f
+    if (f.key === 'applies' && (isNumberRule(String(businessType)) || isFeeRule(String(businessType)))) {
+      const scopes = businessType === '案号' ? intakeScopes : businessType === '函号'
+        ? [...letterScopes, ...dictionaryOptions(s,'letters.type'), ...dictionaryOptions(s,'seals.type')]
+            .filter(type => !['介绍信','调查专用证明'].includes(type))
+        : []
+      const tip = businessType === '案号' && calculatorKind === '全所' ? '用于非诉、顾问等未分配受案编号的案件。'
+        : businessType === '函号' && calculatorKind === '刑事公函' ? '刑事公函与法律帮助共用此号段。'
+        : businessType === '函号' && calculatorKind === '全所' ? '用于普通函件和用印，指定函类的规则优先。' : undefined
+      return { ...f, type: 'select', required: true, options: [...new Set(['全所', ...scopes])], tip }
+    }
     if (businessType==='办案计算') {
       if (f.key==='applies') return {...f,type:'select',label:'计算工具',options:calculatorNames,required:true}
       if (f.key==='value') return {...f,type:'select',label:'使用状态',options:['启用','暂停']}
@@ -556,10 +609,9 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     if (f.key === 'value' && businessType === '风险代理准入')
       return {...f,type:'select',options:['允许','禁止'],label:'是否允许风险代理'}
     if (f.key === 'value' && businessType === '笔录日期容差') return {...f,type:'number',label:'笔录与签约日期最大间隔（天）'}
-    if (f.key === 'applies' && ['归档材料','风险代理准入','笔录日期容差','文书模板','函号'].includes(String(businessType))) {
-      const scopes = ['文书模板','函号'].includes(String(businessType)) ? [...new Set([...dictionaryOptions(s,'letters.type'),...dictionaryOptions(s,'seals.type')])] : dictionaryOptions(s,'intake.type')
-      const available = businessType === '函号' ? scopes.filter(type => !['介绍信','调查专用证明'].includes(type)) : scopes
-      return {...f,type:'select',options:['全所',...available]}
+    if (f.key === 'applies' && ['归档材料','笔录日期容差','文书模板'].includes(String(businessType))) {
+      const scopes = businessType === '文书模板' ? [...new Set([...dictionaryOptions(s,'letters.type'),...dictionaryOptions(s,'seals.type')])] : dictionaryOptions(s,'intake.type')
+      return {...f,type:'select',options:['全所',...scopes]}
     }
     return f
   }
@@ -572,6 +624,13 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
   )
   async function persist(raw: Record<string, unknown>, send: boolean) {
     const all = valuesOf({ ...initial, ...raw }, fields)
+    if (kind === 'rules') {
+      if (all.type !== initial.type) {
+        all.basis = String(raw.basis || '').trim()
+        all.parameters = String(raw.parameters || '').trim()
+      }
+      if (isNumberRule(all.type)) all.parameters = JSON.stringify(raw.numberConfig)
+    }
     if (all.team && !teamIds.has(all.team)) {
       form.setFieldValue('team', intake ? '' : undefined)
       setFormTeam('')
@@ -622,7 +681,11 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
   const visibleFields = fields.filter(shown).map(ruleField)
   const canSubmit = !!(live && processNames[kind] && (kind!=='closing' || businessType==='解除委托') && !(kind === 'office' && businessType === '工作日志'))
   const nativeGrid = (items: Field[]) => <div className="record-form-grid">
-    {items.map(f => kind === 'roles' && f.key === 'members' ?
+    {items.map(f => kind === 'rules' && f.key === 'value' && isNumberRule(String(businessType)) ?
+      <NumberRuleEditor key={f.key} type={String(businessType)} scope={calculatorKind || '全所'} />
+      : kind === 'rules' && f.key === 'value' && isFeeRule(String(businessType)) ?
+      <FeeRuleEditor key={f.key} type={String(businessType)} />
+      : kind === 'roles' && f.key === 'members' ?
       <Form.Item className="field-wide" key={f.key} name={f.key} label={f.label}>
         <RoleMemberPicker members={of(s, 'people').filter(person => canSee(s, p, person)).map(person => ({
           id: person.id, label: person.title, username: person.data.account || '', enabled: person.status === '启用',

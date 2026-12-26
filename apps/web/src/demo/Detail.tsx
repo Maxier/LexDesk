@@ -22,6 +22,7 @@ import type { OverlayMotion } from '../interaction'
 import { canOperate, confirmParty, importNumberTaken, partyLinks, recordNumber } from '../domain/model'
 import { intakeFiles } from '../domain/intakeForm'
 import { ruleExample } from '../domain/firmIdentity'
+import { isNumberRule, parseNumberConfig } from '../domain/numbering'
 import { ArchiveDirectory } from './ArchiveDirectory'
 import { loanFiles } from './live'
 import StampDialog from './StampDialog'
@@ -102,6 +103,8 @@ function DataList({ values, kind }: { values: Data; kind: string }) {
     values = { ...values, ...intakeFiles(values) }
     delete values.materials
   }
+  if (kind==='rules' && isNumberRule(values.type) && values.parameters)
+    values={...values,parameters:parseNumberConfig(values.type,values.applies,values.parameters).pattern}
   if (kind === 'applications') {
     const {definition,answers} = values as unknown as Submission
     if (definition && answers) return <>
@@ -113,7 +116,7 @@ function DataList({ values, kind }: { values: Data; kind: string }) {
   }
   return (
     <dl className="drawer-fields snapshot-fields">{Object.entries(values)
-        .filter(([k, v]) => v && !['snapshot', 'plan', 'allocations','applicationForm','formMaterials','clientLinks','opponentLinks','placement','opinionSealName'].includes(k))
+        .filter(([k, v]) => v && !['snapshot', 'plan', 'allocations','applicationForm','formMaterials','clientLinks','opponentLinks','placement','opinionSealName','archiveParams','archivePrefix','caseParams','casePrefix'].includes(k))
         .map(([k,v]) => {
           const type = specs[kind]?.fields.find(f => f.key === k)?.type
           return <div key={k} className={type === 'upload' || type === 'textarea' || v.length > 45 ? 'field-wide' : undefined}>
@@ -351,7 +354,7 @@ export function Detail({ row: r, close, timeline, ...motion }: {
           description={
             r.data.type === '首函押金'
               ? '首次开函 ¥' + money(r.data.value) + '，同案再次开函 ¥0.00'
-              : ruleExample(r.data.type, r.data.value, day().slice(0,4))
+              : ruleExample(r.data.type, r.data.value, (r.data.effective>day()?r.data.effective:day()).slice(0,4),r.data.applies,r.data.parameters)
           }
         />
       )}

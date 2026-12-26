@@ -200,26 +200,18 @@ public final class IntakeService {
         save(firm,event);
         db.update("insert into oa_outbox(id,firm_id,notifications) values(?,?,array[?]::text[])",UUID.randomUUID(),firm,id);
     }
-    private String currentPrefix(Object firm, String type) {
-        var prefixes=db.queryForList("""
-            select body->'data'->>'value' from oa_workspace_record where firm_id=? and body->>'kind'='rules'
-            and body->'data'->>'type'=? and body->>'status' in ('已生效','历史版本')
-            and coalesce(body->'data'->>'applies','') in ('','全所') and body->'data'->>'effective'<=?
-            order by (body->'data'->>'version')::integer desc limit 1
-            """,String.class,firm,type,LocalDate.now(ZONE).toString());
-        require(!prefixes.isEmpty() && !prefixes.get(0).isBlank(),"请先发布"+type+"规则");
-        return prefixes.get(0).trim();
+    // The approval pins both prefix and formatting. Older tasks may have no snapshot.
+    private String issueNumber(Object firm, String category, int year, ObjectNode request, ObjectNode task) {
+        String prefix = data(task).path(category+"Prefix").asText("").trim();
+        String params = prefix.isBlank() ? null : data(task).path(category+"Params").asText("");
+        return db.queryForObject("select oa_issue_number(?,?,?,?,?,?)",String.class,
+            firm,category,year,prefix,params,request.path("id").asText());
     }
     private void finishArchive(Object firm,ObjectNode request,ObjectNode task,String actor,String person) {
         String caseId = request.path("caseId").asText();
         var matter = read(firm,caseId);
         require(matter.path("status").asText().equals("待归档"),"案件当前不可归档");
-        db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",firm+":series:archive");
-        String prefix=data(task).path("archivePrefix").asText("").trim();
-        if (prefix.isBlank()) prefix=currentPrefix(firm,"档号");
-        int year=LocalDate.now(ZONE).getYear();
-        var serial=db.queryForObject("select oa_next_number(?,'archive',?,?)",Long.class,firm,year,prefix);
-        String number=prefix+"-"+year+"-"+String.format(Locale.ROOT,"%04d",serial);
+        String number=issueNumber(firm,"archive",LocalDate.now(ZONE).getYear(),request,task);
         var frozen = JSON.createArrayNode();
         var categories = new HashSet<String>();
         for (var body : db.queryForList("""
@@ -419,12 +411,9 @@ public final class IntakeService {
         }
         String sealName = file.get("seal_name").toString();
         int year = LocalDate.now(ZONE).getYear();
-        Long number = db.queryForObject("""
-            insert into oa_opinion_series(firm_id,issue_year,last_number) values(?,?,1)
-            on conflict(firm_id,issue_year) do update set last_number=oa_opinion_series.last_number+1
-            returning last_number
-            """,Long.class,job.get("firm_id"),year);
-        opinion.put("issuedNo","审意〔"+year+"〕"+String.format(java.util.Locale.ROOT,"%04d",number)+"号");
+        String number = db.queryForObject("select oa_issue_number(?,'opinion',?,'审意','',?)",
+            String.class,job.get("firm_id"),year,c.path("id").asText());
+        opinion.put("issuedNo",number);
         opinion.put("stampedFile",file.get("filename") + "~" + attachment);
         opinion.put("issuedDay",LocalDate.now(ZONE).toString());
         opinion.put("reviewedBy",job.get("actor_id").toString());
@@ -511,12 +500,7 @@ public final class IntakeService {
         if ("已通过".equals(state) && kind.equals("intake")) {
             var today = LocalDate.now(ZONE);
             String number=data(c).path("intakeNo").asText("");
-            if (number.isBlank()) {
-                String prefix=d.path("casePrefix").asText("").trim();
-                if (prefix.isBlank()) prefix=currentPrefix(firm,"案号");
-                var serial=db.queryForObject("select oa_next_number(?,'case',?,?)",Long.class,firm,today.getYear(),prefix);
-                number="（" + today.getYear() + "）" + prefix + "字第" + String.format(Locale.ROOT,"%04d",serial) + "号";
-            }
+            if (number.isBlank()) number=issueNumber(firm,"case",today.getYear(),c,t);
             data(c).put("caseNo",number);
             data(c).put("approved",today.toString());
         }

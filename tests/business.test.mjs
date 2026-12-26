@@ -596,8 +596,9 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   }
   const invalid = await uploadSheet([['案件','H-20','历史案件',0],['案件','H-20','重复原号',0],
     ['合同','H-F','错误金额',1.234,'不存在'],['押金期初','H-D','异常公式',{formula:'1+1'}],
-    ['案件','H-DIFF','原账差额',10,'','',20]])
-  assert.deepEqual(invalid.rows.map(r=>Boolean(r.error)), [false,true,true,true,true])
+    ['案件','H-DIFF','原账差额',10,'','',20],['档案','H-20','跨类别重号',0,caseId]])
+  assert.deepEqual(invalid.rows.map(r=>Boolean(r.error)), [false,true,true,true,true,true])
+  assert.match(invalid.rows[5].error,/原编号已存在/)
   assert.match(invalid.rows[3].error,/公式/)
   assert.match(invalid.rows[4].error,/相差/)
   await expect(await a.write(batchPath+'/'+invalid.id+'/confirm','POST'),400)

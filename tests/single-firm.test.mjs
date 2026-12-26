@@ -466,11 +466,12 @@ test('公函在审批预留号码后阻止同号历史补录，含已删除号�
     if(status==='已签发'||status==='旧版已删除') letter.data.issuedNo=oldNo
     if(status==='旧版已删除') delete letter.data.letterNo
     s.rows.push(letter)
-    assert.deepEqual(preview(),['公函\t'+oldNo])
+    assert.deepEqual(preview(),['所内编号\t'+oldNo])
     assert.throws(batch,/第 2 行.*原编号已存在/)
     assert.throws(()=>save({oldNo:' '+oldNo+' '}),/原编号已存在/)
     assert.equal(of(s,'imports').length,0)
-    save({type:'用印'})
+    for (const type of ['案件','用印','档案']) assert.throws(()=>save({type}),/原编号已存在/)
+    save({type:'用印',oldNo:'其他编号'})
     assert.equal(of(s,'imports').length,1)
   }
 })
@@ -497,5 +498,9 @@ test('同批、预览后和待核实期间新增的重号均须拦截，单行�
   assert.equal(importNumberTaken(s,row.data,row),false)
   assert.throws(save,/原编号已存在/)
   const fresh=letterImportFixture()
+  assert.throws(()=>letterImportFixture().run({type:'import',lines:[{excelRow:'2',...values},{excelRow:'3',...values,type:'档案'}]}),/第 3 行.*原编号已存在/)
+  const opinions=letterImportFixture()
+  opinions.s.rows.push({...opinions.letter,kind:'opinions',data:{issuedNo:oldNo}})
+  assert.throws(opinions.batch,/原编号已存在/)
   assert.throws(()=>fresh.run({type:'import',lines:[{excelRow:'2',...values},{excelRow:'3',...values}]}),/第 3 行.*原编号已存在/)
 })

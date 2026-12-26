@@ -20,6 +20,9 @@ internal sealed class ReadinessService(IDatabaseMaintenance database) : IReadine
 
 internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspaceCache cache, ISealService seals) : IWorkspaceService
 {
+    // Keep the effective date and numbering year in sync with PostgreSQL and the approval worker
+    // even when the API container runs in UTC.
+    private static readonly TimeZoneInfo BusinessZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
     private static readonly string ProjectionVersion = typeof(WorkspaceService).Module.ModuleVersionId.ToString("N");
     private static readonly ConcurrentDictionary<(Guid Firm, string Source), TaskCompletionSource> OpinionIssues = new();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -56,8 +59,11 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
     {
         try
         {
-            var engine = new Engine(options => options.TimeoutInterval(TimeSpan.FromSeconds(12))
-                .LimitMemory(128_000_000).LimitRecursion(128));
+            var engine = new Engine(options =>
+            {
+                options.TimeZone = BusinessZone;
+                options.TimeoutInterval(TimeSpan.FromSeconds(12)).LimitMemory(128_000_000).LimitRecursion(128);
+            });
             engine.Execute(Bundle.Value);
             return engine.Invoke("handle", store, directory, user.ToString(),
                 op, payload, module, Guid.NewGuid().ToString()).AsString();

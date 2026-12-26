@@ -312,7 +312,7 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation &&
                 error.ConstraintName is "oa_import_original_uq" or "oa_letter_reserved_number_uq" or
                     "oa_letter_number_uq" or "oa_case_number_uq" or "oa_intake_number_uq" or
-                    "oa_seal_number_uq" or "oa_archive_number_uq")
+                    "oa_seal_number_uq" or "oa_archive_number_uq" or "oa_reserved_number_uq")
             {
                 throw new ApplicationFault(FaultKind.Conflict, "该编号已被占用，请刷新后核对业务台账。");
             }

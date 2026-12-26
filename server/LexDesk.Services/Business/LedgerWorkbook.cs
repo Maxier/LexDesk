@@ -133,7 +133,8 @@ internal static partial class LedgerWorkbook
                 }
                 if (!casesOnly && type=="用印") caseFields = new(){ ["recipient"]=cells[8] };
                 if (string.IsNullOrEmpty(original)) errors.Add("缺少原台账编号");
-                else if (!occupied.Add(type + "\t" + original)) errors.Add("同类型的原编号已存在于本文件或台账");
+                else if (!occupied.Add((type is "案件" or "公函" or "档案" or "用印" ? "所内编号" : type) + "\t" + original))
+                    errors.Add("原编号已存在于本文件或业务台账");
                 if (string.IsNullOrEmpty(title)) errors.Add("缺少记录名称");
                 var financial = type is "合同" or "押金期初";
                 if (!financial && amount == "") amount = "0";

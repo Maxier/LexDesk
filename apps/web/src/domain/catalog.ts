@@ -74,6 +74,8 @@ export interface Store {
   version: number
   serial: number
   intakeSerials?: Record<string, number>
+  numberSerials?: Record<string, number>
+  retiredIntakeNos?: string[]
   rows: Row[]
 }
 export interface Field {
