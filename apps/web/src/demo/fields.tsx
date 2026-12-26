@@ -1,5 +1,5 @@
 import { editBase, editChanges } from '../domain/editBase'
-import { formatsForLetter, letterChange, letterFieldShown, requiredLetterField } from '../domain/officeLetter'
+import { formatsForLetter, letterChange, letterFieldShown, letterRecipientState, requiredLetterField } from '../domain/officeLetter'
 import { FileOutlined, InboxOutlined } from '@ant-design/icons'
 import { DrawerForm } from '@ant-design/pro-components'
 import {
@@ -457,6 +457,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     } else if (!initial.letterFormat) Object.assign(initial,letterChange(s,initial as Data,'type'))
     if (!row && initial.documentMode==='模板生成') initial.materials=[]
   }
+  const recipientState=useRef(letterRecipientState(s,initial as Data))
   const [leaveMode,setLeaveMode] = useState(String(initial.leaveMode || '整天'))
   const [formTeam,setFormTeam] = useState(String('team' in initial ? initial.team || '' : row?.team || ''))
   const [businessType,setBusinessType] = useState(initial.type)
@@ -483,9 +484,10 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     if (kind==='rules' && 'applies' in changes) form.setFieldValue('parameters','')
     if ('documentMode' in changes) setDocumentMode(changes.documentMode)
     if (kind==='letters') {
+      if ('recipient' in changes) recipientState.current.automatic=''
       const key=['caseId','type','documentMode','letterFormat','representedParty'].find(k=>k in changes)
       if (key) {
-        form.setFieldsValue(letterChange(s,form.getFieldsValue(true),key))
+        form.setFieldsValue(letterChange(s,form.getFieldsValue(true),key,recipientState.current))
         setLetterFormat(form.getFieldValue('letterFormat') || '')
       }
     }
@@ -582,12 +584,13 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
       form.scrollToField('materials',{block:'center'})
       return false
     }
-    if (kind==='letters' && all.documentMode==='模板生成' && !formats.length) {
+    // The production approval worker generates the original for both clients.
+    if (!live && kind==='letters' && all.documentMode==='模板生成' && !formats.length) {
       try {
         const {letterDocument}=await import('./letterDocument')
         const file=letterDocument(all,rule(s,'文书模板','',all.type),firmName,letterCase?.data.type==='刑事')
-        if (live) all.materials=await uploadFile(file)
-        else {all.materials=file.name+'~'+crypto.randomUUID();await keepFile(all.materials,file)}
+        all.materials=file.name+'~'+crypto.randomUUID()
+        await keepFile(all.materials,file)
       } catch {setError('生成或保存函件原件失败，请重试。');return false}
     }
     if (kind === 'imports' && all.type !== '案件')

@@ -698,7 +698,118 @@ test('同集团客户和既有刑事案件被告人参与利冲检索', () => {
   probe.data = {client:'无关委托人',opponent:'被告测试'}
   assert.ok(issues(s,probe).some(x=>x.includes(criminal.id)))
 })
-test('介绍信及调查证明按用途独立编号并固定签发时模板', () => {
+test('普通函件与线下用印按本次提交锁定律所全称和正文，后续签发不换抬头', () => {
+  const s=seed()
+  s.firmProfile={name:'甲律所'}
+  const visit={title:'会见函',type:'会见函',path:'刑事临时事项',oldNo:'临时-案件1',proof:'准予会见',
+    party:'甲某',recipient:'示例看守所',copies:'1',documentMode:'模板生成',sealMode:'线下用印'}
+  const id=write(s,'p2','letters',visit)
+  const seal=write(s,'p2','seals',{title:'出具介绍信',type:'介绍信',seal:'律所公章',
+    recipient:'测试机构',copies:'1',materials:'样稿.pdf',sealMode:'线下用印'})
+  const letterTask=send(s,'p2',id), sealTask=send(s,'p2',seal)
+  const frozen=JSON.parse(get(s,letterTask).data.snapshot)
+  assert.equal(frozen.letterFirmName,'甲律所')
+  assert.equal(frozen.template,get(s,'letter-visit').data.value)
+  const originalSeal=get(s,'letter-intro').data.value
+  s.firmProfile.name='乙律所'
+  get(s,'letter-visit').data.value='新版会见函'
+  get(s,'letter-intro').data.value='新版介绍信'
+  approve(s,'p6',letterTask)
+  approve(s,'p6',sealTask,{disposition:'排除同名或误判',note:'核实'})
+  for (const [key,body] of [[id,frozen.template],[seal,originalSeal]]) {
+    perform(s,'p6',key,'登记签发')
+    const data=get(s,key).data
+    assert.ok(data.issuedNo)
+    assert.ok(!data.letterNo)
+    assert.equal(data.letterFirmName,'甲律所')
+    assert.equal(data.template,body)
+  }
+})
+test('在线普通函件从上传切换为模板时清除旧附件，补正重提采用最新所名和正文', async () => {
+  const {execute}=await vite.ssrLoadModule('/src/domain/workspace.ts')
+  const s=seed()
+  s.firmProfile={name:'初始律师事务所'}
+  s.flowRoutes=[{business:'开函',team:''}]
+  const draft={title:'普通函件重提',type:'会见函',path:'历史案件',oldNo:'档案-会见1',proof:'卷宗',due:day(5),
+    recipient:'示例看守所',party:'某某',copies:'1',documentMode:'上传原件',sealMode:'图片盖章',materials:'旧文件.docx~old'}
+  const live=(values,id,send=false)=>execute(s,'p1','letters',{type:'save',kind:'letters',id,send,...editFields(s,'letters',id,values)})
+  assert.throws(()=>live({...draft,letterFirmName:'伪造抬头'}),/未知或无效字段/)
+  assert.throws(()=>live({...draft,template:'伪造正文'}),/未知或无效字段/)
+  live(draft)
+  const row=of(s,'letters').find(r=>r.title===draft.title)
+  assert.equal(row.data.materials,draft.materials)
+  live({documentMode:'模板生成'},row.id)
+  assert.ok(!row.data.materials)
+  row.data.materials=draft.materials // draft saved by a previous version
+  live({},row.id,true)
+  const submitted=of(s,'tasks').find(t=>t.data.source===row.id)
+  const snapshot=JSON.parse(submitted.data.snapshot)
+  assert.equal(snapshot.letterFirmName,s.firmProfile.name)
+  assert.equal(snapshot.template,get(s,'letter-visit').data.value)
+  assert.ok(!snapshot.materials)
+  assert.ok(!snapshot.letterNo)
+  row.status=submitted.status='待补正'
+  s.firmProfile.name='更名律师事务所'
+  get(s,'letter-visit').data.value='新规则'
+  live({},row.id,true)
+  assert.equal(row.data.letterFirmName,s.firmProfile.name)
+  assert.equal(row.data.template,'新规则')
+})
+test('默认占位所名不能用于模板开函，补全后可继续；上传原件仍可送审',()=>{
+  const s=seed()
+  s.firmProfile={name:'律所'}
+  const v={title:'会见函',path:'历史案件',oldNo:'临-011',proof:'已有卷宗',type:'会见函',party:'甲某',recipient:'看守所',copies:'1',documentMode:'模板生成'}
+  const first=write(s,'p1','letters',v)
+  assert.throws(()=>send(s,'p1',first),/律所全称/)
+  assert.equal(get(s,first).status,'草稿')
+  const uploaded=write(s,'p1','letters',{...v,documentMode:'上传原件',materials:'会见函原件.pdf'})
+  assert.ok(send(s,'p1',uploaded))
+  s.firmProfile.name='示例律师事务所'
+  assert.ok(send(s,'p1',first))
+})
+test('旧版开函未传文书来源时保留上传的原件，无原件时按模板生成并校验抬头',()=>{
+  const s=seed()
+  s.firmProfile={name:'律所'}
+  const v={title:'通知事项',path:'已登记案件',caseId:'case0',type:'律师函',party:'某某',recipient:'收件单位',copies:'1'}
+  const uploaded=write(s,'p1','letters',{...v,materials:'委托原件.pdf'})
+  assert.equal(get(s,uploaded).data.documentMode,'上传原件')
+  assert.equal(get(s,uploaded).data.materials,'委托原件.pdf')
+  const generated=write(s,'p1','letters',v)
+  assert.equal(get(s,generated).data.documentMode,'模板生成')
+  assert.throws(()=>send(s,'p1',generated),/律所全称/)
+  s.firmProfile.name='示例律师事务所'
+  s.rows=s.rows.filter(r=>r.kind!=='rules'||r.data.type!=='文书模板')
+  assert.ok(send(s,'p1',generated))
+  assert.match(get(s,generated).data.template,/致函/)
+})
+test('启用引导只统计已生效规则，零押金有效，编号示例对应实际格式',async()=>{
+  const {setupProgress}=await vite.ssrLoadModule('/src/domain/firmSetup.ts')
+  const {ruleExample}=await vite.ssrLoadModule('/src/domain/firmIdentity.ts')
+  assert.equal(ruleExample('案号','甲律','2027'),'（2027）甲律字第0001号')
+  for(const key of ['函号','档号']) assert.equal(ruleExample(key,'甲','2027'),'甲-2027-0001')
+  const s=seed()
+  s.firmProfile={name:'示例律师事务所',revision:1}
+  s.flowRoutes=['受案','开函','用章'].map(business=>({business,team:''}))
+  const deposit=of(s,'rules').find(r=>r.data.type==='首函押金')
+  deposit.data.value='0'
+  assert.equal(setupProgress(s).done,5)
+  s.flowRoutes[1].team='t1'
+  assert.deepEqual(setupProgress(s).teamOnly,['开函'])
+  assert.equal(setupProgress(s).done,4)
+  s.flowRoutes[1].team=''
+  const inactive=structuredClone(s)
+  for(const r of of(inactive,'roles')) r.status='停用'
+  assert.equal(setupProgress(inactive).members,0)
+  deposit.status='草稿'
+  assert.equal(setupProgress(s).done,4)
+  deposit.status='已生效'
+  deposit.data.effective='2099-01-01'
+  assert.equal(setupProgress(s).done,4)
+  s.firmProfile.name='律所'
+  s.flowRoutes.pop()
+  assert.equal(setupProgress(s).done,2)
+})
+test('介绍信及调查证明按用途独立编号并固定提交时模板', () => {
   const s=seed()
   const issue = type => {
     const id=write(s,'p2','letters',{title:type,path:'已登记案件',caseId:'case4',type,party:'委托人',recipient:'收件单位',copies:'1'})

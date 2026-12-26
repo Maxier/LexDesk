@@ -174,7 +174,7 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
   const {formId, formVersion, ...nativeGraph} = graph
   const flowCatalog = await result(await admin.get('/api/config/flows'))
   assert.deepEqual(flowCatalog.builtInBusinesses,
-    ['受案', '开函', '用章', '合同审查意见书', '开票', '退押', '归档', '报销', '借阅', '日常申请', '项目审批'])
+    ['受案', '开函', '用章', '合同审查意见书', '开票', '退押', '归档', '报销', '借阅', '日常申请', '项目审批', '解除合同'])
   await result(await admin.write(flowers + office, 'PUT', {
     name:'外勤登记审批', revision:0, graph:{...graph,business:'日常申请'},
   }),400)

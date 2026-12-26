@@ -48,8 +48,10 @@ export function submittedSource(task: Row, source: Row) {
       for(const key of ['financeReceived','refundDue','refundPaid','refundVoucher','financeNote','financeCheckedBy','financeCheckedAt','postedFee','letterDeposit','depositCheckedBy','verifiedDeposit','issuedNo','issuedDay','conflictDecision'])
         if(source.data[key])snapshot[key]=source.data[key]
     if (source.kind==='opinions' && source.data.stampedFile) snapshot.stampedFile=source.data.stampedFile
-    if (source.kind==='letters' && source.data.letterNo)
-      for (const key of ['materials','letterNo','letterDate','stampedFile']) snapshot[key]=source.data[key]
+    if (source.kind==='letters' && task.data.instanceId===source.data.instanceId &&
+        (source.data.letterNo || (source.data.documentMode==='模板生成' && source.data.materials)))
+      for (const key of ['materials','letterNo','letterDate','stampedFile'])
+        if (source.data[key]) snapshot[key]=source.data[key]
     return { ...source, data: snapshot as Row['data'] }
   } catch {
     return source

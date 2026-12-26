@@ -444,3 +444,58 @@ test('新所不带入试点流程、号段或示例收费依据',()=>{
   assert.ok(!of(s,'rules').some(a=>['案号','函号','档号'].includes(a.data.type) && a.data.value))
   assert.ok(!of(s,'flows').some(a=>a.status==='已发布'))
 })
+
+function letterImportFixture() {
+  const s={version:5,serial:1000,rows:[]}
+  hydrate(s,{teams:[],members:[{id:'qa',enabled:true,title:'测试管理员',teams:'',account:'test',grants:'director'}]})
+  const oldNo='示例律民字（2026）第001号'
+  const values={type:'公函',oldNo,title:'历史公函',amount:'0',mapping:'原函号'}
+  const letter={id:'reserved',kind:'letters',title:'新公函',status:'待签发',owner:'qa',team:'',caseId:'',
+    date:'2026-01-01',history:[],data:{letterNo:oldNo}}
+  const preview=()=>query(s,'qa','settings',{page:'imports',intent:'preview'},[]).occupied
+  const run=command=>execute(s,'qa','settings',command)
+  const batch=()=>run({type:'import',lines:[{excelRow:'2',...values}]})
+  const save=(fields={})=>run({type:'save',kind:'imports',values:{...values,...fields}})
+  return {s,oldNo,letter,preview,run,batch,save,values}
+}
+
+test('公函在审批预留号码后阻止同号历史补录，含已删除号码和旧版签发记录',()=>{
+  for(const status of ['待签发','已签发','已作废','已删除','旧版已删除']){
+    const {s,letter,preview,batch,save,oldNo}=letterImportFixture()
+    letter.status=status==='旧版已删除'?'已删除':status
+    if(status==='已签发'||status==='旧版已删除') letter.data.issuedNo=oldNo
+    if(status==='旧版已删除') delete letter.data.letterNo
+    s.rows.push(letter)
+    assert.deepEqual(preview(),['公函\t'+oldNo])
+    assert.throws(batch,/第 2 行.*原编号已存在/)
+    assert.throws(()=>save({oldNo:' '+oldNo+' '}),/原编号已存在/)
+    assert.equal(of(s,'imports').length,0)
+    save({type:'用印'})
+    assert.equal(of(s,'imports').length,1)
+  }
+})
+
+test('同批、预览后和待核实期间新增的重号均须拦截，单行修改和已过账来源不与自己冲突',async()=>{
+  const {importNumberTaken}=await load('domain/model')
+  const {s,oldNo,letter,preview,batch,save,run,values}=letterImportFixture()
+  assert.deepEqual(preview(),[])
+  s.rows.push(letter)
+  assert.throws(batch,/原编号已存在/)
+  s.rows.pop()
+  batch()
+  const row=of(s,'imports')[0]
+  run({type:'save',kind:'imports',id:row.id,original:{title:row.title},values:{title:'更名'}})
+  assert.equal(importNumberTaken(s,row.data,row),false)
+  const post=()=>run({type:'action',id:row.id,action:'确认补录'})
+  s.rows.push(letter)
+  assert.equal(importNumberTaken(s,row.data,row),true)
+  assert.throws(post,/编号已出现在业务台账/)
+  assert.equal(row.status,'待核实')
+  s.rows.pop()
+  post()
+  assert.equal(get(s,row.data.posted).data.issuedNo,oldNo)
+  assert.equal(importNumberTaken(s,row.data,row),false)
+  assert.throws(save,/原编号已存在/)
+  const fresh=letterImportFixture()
+  assert.throws(()=>fresh.run({type:'import',lines:[{excelRow:'2',...values},{excelRow:'3',...values}]}),/第 3 行.*原编号已存在/)
+})

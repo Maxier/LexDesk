@@ -779,7 +779,7 @@ onMounted(start)
           <button class="icon-button" :aria-label="'筛选'+sectionTitle" @tap="showFilters"><DeskIcon :name="screen==='cases'?'sliders-horizontal':'list-filter'" :size="22"/><view v-if="filterSummary" class="red-dot"></view></button>
         </view>
         <view v-if="screen==='home'" class="edge-panel">
-          <Workday :today="today" :now="nowTime" :rows="calendar" :username="me.displayName" :avatar="avatar" :right="headerRight" :unread="unread"
+          <Workday :short-name="store?.firmProfile?.shortName" :today="today" :now="nowTime" :rows="calendar" :username="me.displayName" :avatar="avatar" :right="headerRight" :unread="unread"
             :skyline="skyline" :tasks="homeTasks" :reviews="homeApprovals" @item="openDeskItem"
             :messages="available.has('messages')" :calendar="hasCalendar" :pending="available.has('pending')?todo.length:undefined"
             :matters="available.has('cases')?myCases.length:undefined" :timeline-count="hasTimeline?lines.length:undefined" @timeline="enterTimeline"

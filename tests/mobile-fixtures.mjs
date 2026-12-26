@@ -61,6 +61,10 @@ export async function fixtures(admin) {
     await post(path + '/publish', { revision: draft.revision, activate: true })
   }
   async function setup() {
+    const profile = new FormData()
+    for (const [key,value] of Object.entries({revision:0, name:'远山律师事务所', shortName:'远山律所', numberPrefix:'律', calculatorRegion:'auto'}))
+      profile.append(key,value)
+    await post('/api/oa/settings/firm-profile',profile)
     for (let i = 0; i < 10; i++) {
       const id = randomUUID(),
         username = 'phone.0' + i,
@@ -155,7 +159,8 @@ export async function fixtures(admin) {
   }
   async function checkDoc(row, who) {
     const xml = strFromU8(unzipSync(await attachment(row.data.materials))['word/document.xml'])
-    for (const token of [row.data.letterNo, who]) assert.ok(token && xml.includes(token), token)
+    const identity = row.data.letterFormat ? row.data.letterNo : row.data.letterFirmName
+    for (const token of [identity, who]) assert.ok(token && xml.includes(token), token)
     assert.doesNotMatch(xml, /\{\{/)
   }
   async function checkPdf(row) {

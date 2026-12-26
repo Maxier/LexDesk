@@ -48,7 +48,15 @@ export function defaultLetterRecipient(s: Store, values: Data, format = values.l
   if (formatsForLetter(values.type).includes(format)) return s.firmProfile?.aidCourt || undefined
 }
 
-export function letterChange(s:Store, values:Data, key:string):Data {
+// Track the value inserted by this editor separately from the submitted document.
+// A different letter may legitimately be addressed to the very same court.
+export function letterRecipientState(s:Store, values:Data) {
+  const court = s.firmProfile?.aidCourt
+  return { automatic: values.documentMode!=='上传原件' && values.letterFormat===aidLetter &&
+    formatsForLetter(values.type).includes(aidLetter) && values.recipient===court ? court || '' : '' }
+}
+
+export function letterChange(s:Store, values:Data, key:string, recipient={automatic:''}):Data {
   const c=s.rows.find(x=>x.kind==='intake' && x.id===values.caseId)
   const formats=formatsForLetter(values.type,c?.data.type)
   const patch:Data = key==='caseId' ? letterDefaults(s,c) : {}
@@ -57,10 +65,17 @@ export function letterChange(s:Store, values:Data, key:string):Data {
       : c ? formats[0] || '' : ''
   }
   const format=patch.letterFormat ?? values.letterFormat
-  const aidCourt = s.firmProfile?.aidCourt
-  const court = defaultLetterRecipient(s, values, format)
-  if (court) patch.recipient=court
-  if (aidCourt && format!==aidLetter && values.recipient===aidCourt && ['caseId','letterFormat'].includes(key)) patch.recipient=''
+  if (['caseId','type','documentMode','letterFormat'].includes(key)) {
+    if (values.recipient!==recipient.automatic) recipient.automatic=''
+    const court = defaultLetterRecipient(s, values, format)
+    if (court) {
+      patch.recipient=court
+      recipient.automatic=court
+    } else if (recipient.automatic && (format!==aidLetter || values.documentMode==='上传原件')) {
+      patch.recipient=''
+      recipient.automatic=''
+    }
+  }
   if (key==='representedParty' && c && ['原告','被告'].includes(values.representedParty)) {
     const plaintiff=values.representedParty==='原告'
     patch.plaintiff=(plaintiff ? c.data.client : c.data.opponent) || ''
@@ -71,6 +86,8 @@ export function letterChange(s:Store, values:Data, key:string):Data {
 
 export function prepareLetter(s:Store, c:Row | undefined, d:Data) {
   const formats=formatsForLetter(d.type,c?.data.type)
+  // Older clients omitted the source. Preserve their original attachment if supplied.
+  d.documentMode ||= d.materials?.trim() ? '上传原件' : '模板生成'
   const upload=d.documentMode==='上传原件'
   if (formats.length && !upload) {
     const defaults=letterDefaults(s,c)

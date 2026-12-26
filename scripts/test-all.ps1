@@ -61,7 +61,7 @@ try {
         if (!$results[-1].success) { throw 'Docker build failed.' }
     }
     Invoke-TestStage unit {
-        node --test tests/pro-demo.test.mjs tests/single-firm.test.mjs tests/office-calculators.test.mjs tests/dictionaries.test.mjs apps/mobile/tests/*.test.mjs
+        node --test tests/pro-demo.test.mjs tests/single-firm.test.mjs tests/office-calculators.test.mjs tests/dictionaries.test.mjs tests/approval-journey.test.mjs tests/case-timeline.test.mjs apps/mobile/tests/*.test.mjs
     }
     Invoke-TestStage web { npm.cmd --prefix apps/web run build -- --outDir "$root/.local/qa-web" --emptyOutDir }
     Invoke-TestStage h5 {
@@ -79,12 +79,16 @@ try {
     }
     Invoke-TestStage widgets { node tests/browser-fixtures.mjs }
 
+    # A changed converter image must be recreated once, before two suites try to replace it.
+    docker @compose up -d --no-build --wait minio conversion-gateway *> "$report/shared-services.log"
+    if ($LASTEXITCODE) { throw "Shared test service startup failed. See $report/shared-services.log" }
+
     # Each suite has a private API address, database, storage bucket and build directory.
     # Use separate processes to isolate environment variables, including temporary passwords.
     'business','system','config','opinions','forms','concurrency' | ForEach-Object -Parallel {
         $name = $_
         $flags = @{business='-CoreOnly'; system='-System'; opinions='-Opinions'; forms='-FormsOnly'; concurrency='-Concurrency'}
-        $arguments = @('-NoProfile','-File',"$using:root/scripts/test-config.ps1",'-UseBuiltImages','-BrowserExecutable',$using:browser)
+        $arguments = @('-NoProfile','-File',"$using:root/scripts/test-config.ps1",'-UseBuiltImages','-SharedServicesReady','-BrowserExecutable',$using:browser)
         if ($flags[$name]) { $arguments += $flags[$name] }
         $start = Get-Date
         Write-Host "Running $name"
@@ -95,7 +99,7 @@ try {
     }
     # Keep the mobile stamp burst separate from the other suites using the same converter.
     Invoke-TestStage mobile {
-        & "$PSHOME/pwsh.exe" -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -Mobile -BrowserExecutable $browser
+        & "$PSHOME/pwsh.exe" -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -SharedServicesReady -Mobile -BrowserExecutable $browser
     }
     $results | Format-Table
     if ($results.Count -ne (13 + [int](!$UseBuiltImages)) -or $results.success -contains $false) {

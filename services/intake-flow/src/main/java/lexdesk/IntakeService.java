@@ -177,7 +177,7 @@ public final class IntakeService {
         }
         return r;
     }
-    private static class BusinessError extends RuntimeException { BusinessError(String message) {super(message);} }
+    static class BusinessError extends RuntimeException { BusinessError(String message) {super(message);} }
     private static void require(boolean condition,String message) { if (!condition) throw new BusinessError(message); }
 
     private List<String> candidates(Object firm,long release,String node,ObjectNode c,ObjectNode t) {

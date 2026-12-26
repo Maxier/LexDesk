@@ -476,6 +476,7 @@ export const metaLabels: Record<string, string> = {
   recipient: '接收人',
   issuedNo: '函号',
   letterNo: '公函编号', letterDate: '成文日期', letterBody: '公函正文',
+  letterFirmName: '律所全称', letterAddress: '送达地址', template: '文书正文',
   currentRole: '当前经办角色',
   source: '业务单号',
   due: '到期日期',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { localDrafts, withoutDraft, upsertDraft, type LocalDraft } from '../../localDrafts'
 import { editBase, editChanges } from '../../../../web/src/domain/editBase'
-import { formatsForLetter, letterChange, letterFieldShown, requiredLetterField } from '../../../../web/src/domain/officeLetter'
+import { formatsForLetter, letterChange, letterFieldShown, letterRecipientState, requiredLetterField } from '../../../../web/src/domain/officeLetter'
 import { computed, nextTick, reactive, ref } from 'vue'
 import { join, list, specs, type Data, type Row, type Store } from '../../../../web/src/domain/catalog'
 import type { Command } from '../../../../web/src/domain/workspace'
@@ -38,6 +38,10 @@ if (props.kind==='letters') {
   values.documentMode ||= '模板生成'
   if (values.caseId && !local.value && !props.existing) Object.assign(values,letterChange(props.s,values,'caseId'))
   else if (!values.letterFormat) Object.assign(values,letterChange(props.s,values,'type'))
+}
+const recipientState=letterRecipientState(props.s,values)
+function onFieldInput(key:string) {
+  if (key==='recipient') recipientState.automatic=''
 }
 const formats = computed(()=>formatsForLetter(values.type,get(props.s,values.caseId)?.data.type))
 const stampOriginal = computed(() => (props.kind === 'seals' || (props.kind==='letters' && values.documentMode==='上传原件')) && values.sealMode === '图片盖章')
@@ -185,6 +189,7 @@ function resumeDraft(item:LocalDraft) {
     for(const k of Object.keys(values)) delete values[k]
     for(const k of Object.keys(extras)) delete extras[k]
     Object.assign(values,draftValues(props.s,props.person,props.kind,undefined,item.values))
+    recipientState.automatic=letterRecipientState(props.s,values).automatic
     Object.assign(extras,JSON.parse(JSON.stringify(item.extras||{})))
     checked.value=false
     failed.value=''
@@ -281,7 +286,7 @@ function select(key:string,value:string) {
     values.feeBasis = rule(props.s,'收费标准','',value)
   }
   values[key] = value
-  if (props.kind==='letters') Object.assign(values,letterChange(props.s,values,key))
+  if (props.kind==='letters') Object.assign(values,letterChange(props.s,values,key,recipientState))
   if (props.kind==='loans' && (key==='caseId'||key==='type')) values.loanFiles=''
   if (key==='caseId'&&props.kind==='archives') values.checklist=value?join(archiveRequired(props.s,value)):''
   if (key === 'caseId' && 'contract' in values) values.contract = ''
@@ -374,7 +379,8 @@ async function choosePlace() {
         </view>
       </picker>
       <textarea v-else-if="f.type === 'textarea'" class="input textarea" :focus="focusKey===f.key" @blur="releaseFocus(f.key)" placeholder-class="hint-text" :placeholder="intake?'请填写'+f.label:''" :aria-label="f.label" v-model="values[f.key]" maxlength="4000" />
-      <input v-else class="input" :focus="focusKey===f.key" @blur="releaseFocus(f.key)" placeholder-class="hint-text" :placeholder="intake?(f.required?'请填写':'选填'):''" :aria-label="f.label" :type="f.type === 'money' || f.type === 'number' ? 'digit' : 'text'" v-model="values[f.key]" maxlength="500" />
+      <input v-else class="input" :focus="focusKey===f.key" @blur="releaseFocus(f.key)" placeholder-class="hint-text" :placeholder="intake?(f.required?'请填写':'选填'):''" :aria-label="f.label" :type="f.type === 'money' || f.type === 'number' ? 'digit' : 'text'" v-model="values[f.key]" maxlength="500"
+        @input="onFieldInput(f.key)" />
       <!-- #ifdef MP-WEIXIN -->
       <button v-if="kind==='calendar' && f.key==='place'" class="link" @tap="choosePlace">在地图上选点</button>
       <!-- #endif -->

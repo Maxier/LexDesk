@@ -8,7 +8,7 @@ import DeskIcon from './DeskIcon.uvue'
 const props=defineProps<{
   today:string; now:string; rows:Row[]; skyline:boolean
   tasks:DeskItem[]; reviews:DeskItem[]
-  username:string; avatar?:string; unread:number; messages:boolean; calendar:boolean
+  shortName?:string; username:string; avatar?:string; unread:number; messages:boolean; calendar:boolean
   pending?:number; matters?:number; timelineCount?:number; right:number
 }>()
 const emit=defineEmits<{
@@ -28,7 +28,7 @@ const items = computed(() => workbenchFeed(props.tasks,props.reviews,agenda.valu
         <view class="day-shade"></view>
       </template>
       <view class="oa-row brand-row" :style="{paddingRight:right+'px'}">
-        <text class="brand-name row-spacer">LesDesk</text>
+        <text class="brand-name row-spacer one-line">{{ shortName || 'LesDesk' }}</text>
         <button class="icon-button" aria-label="全局搜索" @tap="emit('search')"><DeskIcon name="search" :size="21"/></button>
         <button v-if="messages" class="icon-button" aria-label="消息中心" @tap="emit('messages')"><DeskIcon name="bell" :size="21"/><view v-if="unread" class="red-dot"></view></button>
         <button class="icon-button" aria-label="我的账户" @tap="emit('account')"><image v-if="avatar" :src="avatar" class="initial" mode="aspectFill"/><text v-else class="initial">{{ username.slice(0,1) }}</text></button>

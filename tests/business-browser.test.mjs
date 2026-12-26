@@ -49,7 +49,16 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
             : menu.key==='deposits' ? links.filter({hasText:'合同履行争议'}).first() : links.first()
           await application.click()
           const detail = page.getByRole('dialog', {name:(menu.key==='deposits' ? '受案申请' : menu.title) + '详情'})
-          await detail.getByRole('heading', {name:'申请信息', exact:true}).waitFor()
+          // The fixture registers a normal closure. Only termination requests go through approval.
+          if (menu.key==='closing') {
+            await detail.getByRole('heading',{name:'结案信息',exact:true}).waitFor()
+            await detail.getByRole('heading',{name:'办结与结算',exact:true}).waitFor()
+            await detail.getByText('调解结案',{exact:true}).waitFor()
+            await detail.getByText('费用已结',{exact:true}).waitFor()
+            await detail.getByRole('tab',{name:'办理记录',exact:true}).waitFor()
+          } else {
+            await detail.getByRole('heading', {name:'申请信息', exact:true}).waitFor()
+          }
           await detail.locator('.record-head h2').waitFor()
           assert.equal(await detail.evaluate(el=>el.offsetWidth),872)
           const records=detail.getByRole('tab', {name:/^(流程记录|办理记录)$/})
@@ -128,7 +137,14 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
     const seal=(await workspace(admin)).store.rows.find(r=>r.title===title && r.kind==='seals')
     const tasks=await (await reviewer.get('/api/oa/approval/pages/pending')).json()
     const pending=tasks.find(t=>t.data.source===seal.id)
-    await command(reviewer,'approval',{type:'action',id:pending.id,action:'通过',values:{}})
+    // The fixture contains a second client with the same name. This new seal requires its own review.
+    const approveSeal={type:'action',id:pending.id,action:'通过'}
+    const unreviewed=await reviewer.write('/api/oa/approval/commands','POST',{
+      requestId:randomUUID(),command:{...approveSeal,values:{}}})
+    assert.equal(unreviewed.status,400)
+    assert.match((await unreviewed.json()).message,/人工复核处置结论/)
+    const resolution={disposition:'排除同名或误判',note:'已核对同名测试客户的身份资料，确认与本案委托人不同'}
+    await command(reviewer,'approval',{...approveSeal,values:resolution})
     await page.goto(base+'/#/letters/issued')
     await page.getByText('待盖章',{exact:true}).click()
     const sealRow=page.getByRole('row').filter({hasText:title})
@@ -150,6 +166,7 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
     const issued=(await workspace(admin)).store.rows.find(r=>r.id===seal.id)
     assert.equal(issued.status,'已签发')
     assert.equal(issued.data.usedSealName,'浏览器签发公章')
+    assert.equal(issued.data.conflictDecision,resolution.disposition+' · '+resolution.note)
     await page.goto(base + '/#/settings/flows')
     const intakeFlow = page.getByRole('row').filter({hasText:'受案审批'}).filter({hasText:'生效中'})
     await intakeFlow.getByRole('button',{name:'设计流程'}).waitFor()

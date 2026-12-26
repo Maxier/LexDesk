@@ -1,4 +1,4 @@
-param([switch]$Business, [string]$BrowserExecutable, [switch]$Opinions, [switch]$System, [switch]$FormsOnly, [switch]$CoreOnly, [switch]$Concurrency, [switch]$Mobile, [switch]$UseBuiltImages)
+param([switch]$Business, [string]$BrowserExecutable, [switch]$Opinions, [switch]$System, [switch]$FormsOnly, [switch]$CoreOnly, [switch]$Concurrency, [switch]$Mobile, [switch]$UseBuiltImages, [switch]$SharedServicesReady)
 if (@($Opinions, $System, $FormsOnly, $CoreOnly, $Concurrency, $Mobile).Where({ $_ }).Count -gt 1) { throw 'Choose one test suite.' }
 if ($Opinions -or $System -or $FormsOnly -or $CoreOnly -or $Concurrency -or $Mobile) { $Business = $true }
 $ErrorActionPreference = 'Stop'
@@ -42,12 +42,14 @@ try {
     $settings = Get-Content -LiteralPath .local/postgres.env -Raw | ConvertFrom-StringData
     $env:Storage__SecretKey = if ($settings.LEXDESK_MINIO_PASSWORD) { $settings.LEXDESK_MINIO_PASSWORD } else { $settings.LEXDESK_DB_PASSWORD }
     $env:Storage__Bucket = $dbName.Replace('_','-')
-    docker @compose up -d --wait minio
-    if ($LASTEXITCODE) { throw 'MinIO startup failed.' }
-    if ($Business) {
-        if ($UseBuiltImages) { docker @compose up -d --no-build --wait conversion-gateway }
-        else { docker @compose up -d --build --wait conversion-gateway }
-        if ($LASTEXITCODE) { throw 'Document rendering service startup failed.' }
+    if (!$SharedServicesReady) {
+        docker @compose up -d --wait minio
+        if ($LASTEXITCODE) { throw 'MinIO startup failed.' }
+        if ($Business) {
+            if ($UseBuiltImages) { docker @compose up -d --no-build --wait conversion-gateway }
+            else { docker @compose up -d --build --wait conversion-gateway }
+            if ($LASTEXITCODE) { throw 'Document rendering service startup failed.' }
+        }
     }
     $env:ConnectionStrings__LexDesk = "Host=127.0.0.1;Port=15439;Database=$dbName;Username=lexdesk;Password=$($settings.LEXDESK_DB_PASSWORD);Timeout=3"
     if ($Business) {

@@ -1,3 +1,81 @@
+.firm-settings {
+  max-width: 1320px;
+  margin-inline: auto;
+  width: 100%;
+  --setup-muted: var(--lex-secondary, #607087);
+  --setup-border: var(--lex-line, #dfe5ed);
+  --setup-accent: var(--lex-accent, #1677ff);
+  container: firm-settings / inline-size;
+}
+.firm-settings :is(h2,h3) {
+  margin: 0;
+  font-size: 16px;
+  color: inherit;
+}
+.firm-settings h2 { font-size: 21px; }
+.firm-settings .firm-rule-note,
+.firm-guide p, .firm-rules p {
+  color: var(--setup-muted);
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.firm-guide .ant-card-body { padding: 0 26px; }
+.firm-guide-head,
+.firm-rule-main,
+.firm-draft,
+.firm-guide-end {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.firm-guide-head { padding: 24px 0; }
+.firm-guide-head h2 { letter-spacing: .02em; }
+.firm-progress { min-width: 164px; }
+.firm-guide-step {
+  border-top: 1px solid var(--setup-border);
+  display: grid;
+  grid-template-columns: 28px minmax(0,1fr) auto;
+  align-items: center;
+  padding: 19px 0;
+  gap: 16px;
+}
+.firm-step-index {
+  width: 28px;
+  height: 28px;
+  background: color-mix(in srgb, var(--setup-accent) 8%, transparent);
+  color: var(--setup-accent);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  font-weight: 600;
+}
+.firm-ready { font-size: 22px; color: var(--ant-color-success, #168364); }
+.firm-guide-end { justify-content: flex-end; padding: 10px 0; }
+.firm-guide .firm-guide-end { border-top: 1px solid var(--setup-border); }
+.firm-rules { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+.firm-rule-row { border-top: 1px solid var(--setup-border); margin-top: 18px; padding-top: 18px; }
+.firm-rule-row:first-child { margin: 0; padding: 0; border: none; }
+.firm-current { color: var(--setup-accent); margin-top: 6px; font-weight: 500; }
+.firm-draft {
+  flex-wrap: wrap;
+  margin-top: 10px;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--setup-accent) 5%, transparent);
+}
+.firm-settings :is(.firm-current,.firm-guide-step,.firm-draft) { overflow-wrap: anywhere; }
+.firm-profile .ant-alert { margin-bottom: 12px; }
+@container firm-settings (max-width: 780px) {
+  .firm-guide .ant-card-body { padding: 0 16px; }
+  .firm-guide-step { grid-template-columns: 28px minmax(0,1fr); gap: 10px; align-items: start; }
+  .firm-step-actions { grid-column: 2; }
+  .firm-guide-head,.firm-rule-main { align-items: stretch; flex-direction: column; }
+  .firm-rule-main .ant-btn { align-self: flex-start; }
+  .firm-guide-head { padding: 16px 0; }
+}
 .firm-profile {
   --profile-accent: var(--lex-accent, #1677ff);
   --profile-muted: var(--lex-secondary, #607087);

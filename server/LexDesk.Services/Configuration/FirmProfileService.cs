@@ -34,7 +34,7 @@ internal sealed class FirmProfileService(IFirmProfileRepository firms, IConfigur
         await access.RequireAnyAsync(actor, ManageRoles);
         if (input.Revision is not int revision || revision is < 0 or int.MaxValue) throw Invalid("请刷新后重新保存。");
         var name = Field(input.Name,"律所全称",80);
-        if (name.Length == 0) throw Invalid("请填写律所全称。");
+        if (name is "" or "律所") throw Invalid("请填写实际律所全称，不能使用默认名称“律所”。");
         var prefix = Field(input.NumberPrefix,"编号前缀",24);
         if (!Regex.IsMatch(prefix,@"^[a-zA-Z0-9\p{IsCJKUnifiedIdeographs}]+$"))
             throw Invalid("编号前缀须为 1 至 24 个汉字、字母或数字。");

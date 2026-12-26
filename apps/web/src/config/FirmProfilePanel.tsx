@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { BankOutlined, FileWordOutlined, NumberOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Card, Form, Input, Select, Space, Upload } from 'antd'
+import { Alert, App, Button, Card, Form, Input, Select, Space, Tabs, Upload } from 'antd'
+import { FirmGuide, FirmRules } from './FirmSetup'
+import { hasFirmName } from '../domain/firmIdentity'
 import { useDemo } from '../demo/context'
 import { ApiError, csrf, request } from '../demo/live'
 import type { FirmProfile } from '../domain/catalog'
@@ -26,14 +28,34 @@ const regions = [
 ]
 const endpoint = 'settings/firm-profile'
 
-export default function FirmProfilePanel() {
-  const { s, live, firmName, refresh, commit } = useDemo()
+export default function FirmProfilePanel({permissions}: {permissions?: string[]}) {
+  const { s, live, firmName, refresh, commit, query, go } = useDemo()
+  const section = query.get('section') || 'profile'
+  const focus = query.get('focus')
+  function navigate(next:string, target?:string) {
+    if (busy) return
+    if (base !== undefined) {
+      void message.warning('请先保存或取消律所资料的修改')
+      return
+    }
+    go('firmProfile',{section:next,...(target ? {focus:target} : {})})
+  }
+  useEffect(()=>{
+    const id=requestAnimationFrame(()=>{
+      const target=focus && document.getElementById(focus)
+      if (target && target.closest('.firm-settings')) {
+        target.scrollIntoView({ block:'center' })
+        target.focus({preventScroll:true})
+      } else document.querySelector('.firm-settings')?.scrollIntoView({block:'nearest'})
+    })
+    return ()=>cancelAnimationFrame(id)
+  },[section,focus])
   const { message } = App.useApp()
   const [form] = Form.useForm<Fields>()
   const profile = s.firmProfile
   const revision = profile?.revision ?? 0
   const initial: Fields = {
-    name: profile?.name || firmName, shortName: profile?.shortName || '',
+    name: hasFirmName(profile?.name || firmName) ? (profile?.name || firmName) : '', shortName: profile?.shortName || '',
     province: profile?.province || '', city: profile?.city || '',
     address: profile?.address || '', aidCourt: profile?.aidCourt || '',
     numberPrefix: profile?.numberPrefix || '律', calculatorRegion: profile?.calculatorRegion || 'auto',
@@ -84,7 +106,8 @@ export default function FirmProfilePanel() {
     setError('')
   }
   async function save(values: Fields) {
-    if (locked || base === undefined) return
+    if (locked || (base === undefined && revision !== 0)) return
+    const expected = base ?? 0
     const fields = Object.fromEntries(
       Object.entries(values).map(([key, value]) => [key, (value || '').trim()]),
     ) as Fields
@@ -93,14 +116,14 @@ export default function FirmProfilePanel() {
     try {
       if (!live) {
         const ok = await commit(draft => {
-          if ((draft.firmProfile?.revision ?? 0) !== base) throw Error('律所资料已更新，请刷新后再修改')
-          draft.firmProfile = { ...draft.firmProfile, ...fields, revision: base + 1 }
+          if ((draft.firmProfile?.revision ?? 0) !== expected) throw Error('律所资料已更新，请刷新后再修改')
+          draft.firmProfile = { ...draft.firmProfile, ...fields, revision: expected + 1 }
         }, '已保存律所基础信息', { type: 'save', kind: 'firmProfile' })
         if (ok) discard()
         return
       }
       const body = new FormData()
-      body.append('revision', String(base))
+      body.append('revision', String(expected))
       for (const [key, value] of Object.entries(fields)) body.append(key, value)
       for (const [key, file] of Object.entries(changes)) {
         if (file === 'reset') body.append('reset', key)
@@ -123,12 +146,25 @@ export default function FirmProfilePanel() {
     }
   }
 
-  return <Form form={form} className="firm-profile" layout="vertical" initialValues={initial}
+  return <div className="firm-settings">
+    <Tabs activeKey={section} onChange={navigate} items={[
+      {key:'profile',label:'律所资料与模板'},
+      {key:'rules',label:'编号与收费'},
+      {key:'guide',label:'首次使用引导'},
+    ]}/>
+    {section==='guide' && <FirmGuide navigate={navigate} permissions={permissions}/>}
+    {section==='rules' && <FirmRules navigate={navigate}/>}
+    <div hidden={section==='guide' || section==='rules'}>
+    <Form form={form} className="firm-profile" layout="vertical" initialValues={initial}
     onFinish={save} scrollToFirstError disabled={locked}
     onValuesChange={() => { setBase(revision); setError('') }}>
     <div className="firm-profile-grid">
       <Card className="settings-panel" title={<Space><BankOutlined />律所资料</Space>}>
-        <Form.Item name="name" label="律所全称" rules={[{ required: true, whitespace: true, message: '请填写律所全称' }]}>
+        {!initial.name && <Alert showIcon type="warning" title="请先填写真实的律所全称，再提交模板开函。"/>}
+        <Form.Item name="name" label="律所全称" rules={[
+          { required: true, whitespace: true, message: '请填写律所全称' },
+          { validator:(_,value)=>!value?.trim() || hasFirmName(value) ? Promise.resolve() : Promise.reject(Error('请填写实际律所全称')) },
+        ]}>
           <Input maxLength={80} placeholder="用于工作台和公函抬头、落款" />
         </Form.Item>
         <Form.Item name="shortName" label="律所简称">
@@ -165,15 +201,16 @@ export default function FirmProfilePanel() {
             { required: true, message: '请填写编号前缀' },
             { pattern: /^[\u4e00-\u9fffA-Za-z0-9]{1,24}$/, message: '请输入 1 至 24 个汉字、英文字母或数字' },
           ]}>
-            <Input maxLength={24} placeholder="受案与公函共用" />
+            <Input maxLength={24} placeholder="民、刑、行受案及三种自动生成的公函共用" />
           </Form.Item>
           <div className="firm-profile-preview" aria-live="polite">
             <span>受案示例</span><span>（{year}）<b>{prefix || '…'}</b>民代字第001号</span>
             <span>公函示例</span><span><b>{prefix || '…'}</b>刑字（{year}）第001号</span>
           </div>
+          <p className="firm-rule-note">适用于民事、刑事、行政受案和三种自动生成的公函。其他号段请在「编号与收费」中设置。</p>
         </Card>
 
-        <Card className="settings-panel" title={<Space><FileWordOutlined />公函模板</Space>}>
+        <Card id="firm-templates" className="settings-panel" title={<Space><FileWordOutlined />公函模板</Space>}>
           <p className="firm-profile-note">{live ? '请上传 .docx 模板，每份不超过 5 MB。保存后统一生效。' : '演示模式使用内置模板，正式登录后可下载和替换。'}</p>
           {(Object.keys(templates) as (keyof typeof templates)[]).map(key => {
             const current = profile?.templates?.[key]
@@ -223,8 +260,10 @@ export default function FirmProfilePanel() {
       <span>变更仅影响新生成的编号和公函，已签发的文书保持原样。</span>
       <Space>
         <Button disabled={locked || base === undefined} onClick={discard}>取消更改</Button>
-        <Button disabled={locked || base === undefined} loading={busy === 'save'} type="primary" htmlType="submit" icon={<SaveOutlined />}>保存设置</Button>
+        <Button disabled={locked || (base === undefined && revision !== 0)} loading={busy === 'save'} type="primary" htmlType="submit" icon={<SaveOutlined />}>保存设置</Button>
       </Space>
     </div>
-  </Form>
+    </Form>
+    </div>
+  </div>
 }

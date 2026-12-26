@@ -28,9 +28,16 @@ final class OfficeLetter {
     private record Letterhead(String name, String address, String prefix, byte[] template) {}
 
     static void generate(JdbcTemplate db, Object firm, ObjectNode row, ObjectNode data, ObjectNode approved, LocalDate day) {
-        if (!data.path("letterNo").asText("").isBlank() || approved.path("letterBody").asText("").isBlank()
-                || !"模板生成".equals(approved.path("documentMode").asText())) return;
-        String format = approved.path("letterFormat").asText();
+        String mode = approved.path("documentMode").asText("");
+        String format = approved.path("letterFormat").asText("");
+        boolean legacy = mode.isBlank() && format.isBlank() && approved.path("materials").asText("").isBlank();
+        if ((!legacy && !"模板生成".equals(mode)) ||
+                !data.path("letterNo").asText("").isBlank() || !data.path("materials").asText("").isBlank()) return;
+        if (format.isBlank()) {
+            generateOrdinary(db,firm,row,data,approved,day);
+            return;
+        }
+        if (approved.path("letterBody").asText("").isBlank()) return;
         String template = switch (format) {
             case "民事一般格式" -> "civil";
             case "刑事一般格式" -> "criminal";
@@ -44,6 +51,7 @@ final class OfficeLetter {
             from law_firm f left join oa_letter_template t on t.firm_id=f.id and t.template=?
             where f.id=?
             """, (rs, i) -> new Letterhead(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBytes(4)), template,firm);
+        requireName(head.name());
         String series = template.equals("civil") ? "民" : "刑";
         String prefix = head.prefix() + series + "字（" + day.getYear() + "）第";
         String number;
@@ -62,13 +70,55 @@ final class OfficeLetter {
                 "number",number, "recipient",approved.path("recipient").asText(),
                 "body",approved.path("letterBody").asText(), "date",day.format(DateTimeFormatter.ofPattern("yyyy年M月d日")),
                 "phone",approved.path("lawyerPhone").asText(), "phone2",approved.path("secondPhone").asText("").trim()));
-        UUID id = UUID.randomUUID();
-        String name = number + "-" + format + ".docx";
-        db.update("insert into oa_attachment(id,firm_id,owner_id,filename,media_type,contents) values(?,?,?,?,?,?)",
-                id,firm,UUID.fromString(row.path("owner").asText()),name,DOCX,contents);
-        data.put("letterNo",number).put("letterDate",day.toString()).put("materials",name+"~"+id)
+        attach(db,firm,row,data,number + "-" + format + ".docx",contents);
+        data.put("letterNo",number).put("letterDate",day.toString())
                 .put("letterFirmName",head.name()).put("letterAddress",head.address())
                 .put("letterTemplateCustom",head.template() == null ? "" : "1");
+    }
+
+    private static boolean missingName(String name) {
+        return name == null || name.isBlank() || "律所".equals(name.strip());
+    }
+
+    private static void requireName(String name) {
+        if (missingName(name)) throw new IntakeService.BusinessError("请管理员先在「系统设置 → 律所基础信息」填写律所全称，再审批开函");
+    }
+
+    // Ordinary letters use the approved text rule and receive their own number at registration.
+    private static void generateOrdinary(JdbcTemplate db, Object firm, ObjectNode row, ObjectNode data, ObjectNode approved, LocalDate day) {
+        String name = approved.path("letterFirmName").asText("");
+        if (missingName(name)) name = db.queryForObject("select name from law_firm where id=?",String.class,firm);
+        requireName(name);
+        String type = approved.path("type").asText("");
+        String body = approved.path("template").asText("");
+        if (!approved.hasNonNull("template")) {
+            // Older mobile applications had neither a Word attachment nor a frozen template.
+            String alias = switch (type) {
+                case "会见函" -> "刑事会见函";
+                case "案件公函" -> "代理公函";
+                default -> type;
+            };
+            var rules = db.queryForList("""
+                select body->'data'->>'value' from oa_workspace_record where firm_id=? and body->>'kind'='rules'
+                and body->'data'->>'type'='文书模板' and body->>'status' in ('已生效','历史版本')
+                and coalesce(body->'data'->>'applies','') in (?,?,'','全所') and body->'data'->>'effective'<=?
+                order by case body->'data'->>'applies' when ? then 2 when ? then 1 else 0 end desc,
+                (body->'data'->>'version')::integer desc limit 1
+                """,String.class,firm,type,alias,day.toString(),type,alias);
+            if (!rules.isEmpty()) body = Objects.toString(rules.get(0),"");
+        }
+        if (body.isBlank()) body = "本所就下列事项向贵单位致函。";
+        String file = type.replaceAll("[^\\p{L}\\p{N}]","");
+        attach(db,firm,row,data,(file.isEmpty() || file.length()>80 ? "函件" : file)+".docx",
+                OrdinaryLetter.render(name,body,approved));
+        data.put("documentMode","模板生成").put("letterFirmName",name).put("template",body).put("letterDate",day.toString());
+    }
+
+    private static void attach(JdbcTemplate db, Object firm, ObjectNode row, ObjectNode data, String name, byte[] contents) {
+        UUID id = UUID.randomUUID();
+        db.update("insert into oa_attachment(id,firm_id,owner_id,filename,media_type,contents) values(?,?,?,?,?,?)",
+                id,firm,UUID.fromString(row.path("owner").asText()),name,DOCX,contents);
+        data.put("materials",name+"~"+id);
     }
 
     static byte[] render(String template, byte[] custom, Map<String,String> fields) {

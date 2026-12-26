@@ -83,6 +83,7 @@ var Workspace = (() => {
   }
   function prepareLetter(s, c, d) {
     const formats = formatsForLetter(d.type, c?.data.type);
+    d.documentMode ||= d.materials?.trim() ? "上传原件" : "模板生成";
     const upload = d.documentMode === "上传原件";
     if (formats.length && !upload) {
       const defaults = letterDefaults(s, c);
@@ -595,6 +596,9 @@ var Workspace = (() => {
     letterNo: "公函编号",
     letterDate: "成文日期",
     letterBody: "公函正文",
+    letterFirmName: "律所全称",
+    letterAddress: "送达地址",
+    template: "文书正文",
     currentRole: "当前经办角色",
     source: "业务单号",
     due: "到期日期",
@@ -713,6 +717,12 @@ var Workspace = (() => {
       if (rows.some((r) => r.length !== 2 || !Number.isInteger(r[0]) || r[0] < 1900 || r[0] > 2200 || !Number.isFinite(r[1]) || !r[1]) || new Set(rows.map((r) => r[0])).size !== rows.length) throw Error(parameterHelp[kind]);
     } else if (rows.at(-1)?.[0] !== Infinity || rows.some((r, i) => r.length !== 2 || r[0] <= (i ? rows[i - 1][0] : kind === "诉讼费" ? 1e4 : 1e3) || r[1] > 100)) throw Error(parameterHelp[kind]);
     return rows;
+  }
+
+  // apps/web/src/domain/firmIdentity.ts
+  function hasFirmName(name2) {
+    const clean = name2?.trim();
+    return !!clean && clean !== "律所";
   }
 
   // apps/web/src/domain/conflictReview.ts
@@ -1210,8 +1220,35 @@ var Workspace = (() => {
       (x) => x.id !== r.id && !["调查专用证明", "介绍信"].includes(x.data.type) && x.status !== "已作废" && x.data.issuedNo && (r.caseId ? x.caseId === r.caseId : !x.caseId && x.data.oldNo && x.data.oldNo === r.data.oldNo)
     );
   }
+  var importLedgers = {
+    intake: { type: "案件", reserved: ["intakeNo", "caseNo"] },
+    letters: { type: "公函", reserved: ["letterNo", "issuedNo"] },
+    contracts: { type: "合同", reserved: [] },
+    seals: { type: "用印", reserved: ["issuedNo"] },
+    archives: { type: "档案", reserved: ["archiveNo"] }
+  };
+  var importType = (r) => r.kind === "imports" ? r.data.type : importLedgers[r.kind]?.type;
+  function importRowNumbers(r) {
+    const numbers = (importLedgers[r.kind]?.reserved ?? []).map((key) => r.data[key]);
+    if (r.status !== "已删除") numbers.push(r.data.oldNo);
+    return numbers.filter(Boolean).map((no) => no.trim());
+  }
+  function importNumbers(s) {
+    const occupied = /* @__PURE__ */ new Set();
+    for (const row2 of s.rows) {
+      const type = importType(row2);
+      if (type) for (const no of importRowNumbers(row2)) occupied.add(type + "	" + no);
+    }
+    return occupied;
+  }
+  function importNumberTaken(s, data, current) {
+    const number = data.oldNo?.trim();
+    if (!number) return false;
+    return s.rows.some((row2) => row2.id !== current?.id && row2.id !== current?.data.posted && importType(row2) === data.type && importRowNumbers(row2).includes(number));
+  }
   function postingFromImport(s, p, r) {
     const d = r.data, dateText = day(), caseId = r.caseId;
+    check(!importNumberTaken(s, d, r), "编号已出现在业务台账");
     if (d.type === "押金期初") {
       requireCase(s, r);
       check(cents(d.amount) >= 0, "期初押金不可为负数");
@@ -1226,10 +1263,6 @@ var Workspace = (() => {
     };
     const [kind, status] = keys[d.type] || [];
     check(kind, "未知的补录类别");
-    check(
-      !s.rows.some((x) => x.kind === kind && (kind === "intake" && x.data.intakeNo === d.oldNo || x.status !== "已删除" && [x.data.oldNo, x.data.caseNo, x.data.issuedNo, x.data.archiveNo].includes(d.oldNo))),
-      "编号已出现在业务台账"
-    );
     if (kind === "contracts") requireCase(s, r);
     const data = {
       oldNo: d.oldNo,
@@ -1399,7 +1432,7 @@ var Workspace = (() => {
       return !["已确认", "已取消", "已删除"].includes(r.status);
     return ["草稿", "待补正", "已撤回", "待提交", "已记录"].includes(r.status);
   }
-  function save(s, p, kind, values, id = "", recordId) {
+  function save(s, p, kind, values, id = "", recordId, batchNumbers) {
     check(kind !== "deposits" || !!id, "退押请在归档流程由财务办理");
     if (kind === "receipts") check(isFinance(s, p), "请由财务登记或修改到账");
     check(kind !== "shares", "请从已核销的律师费创建创收分配");
@@ -1417,6 +1450,14 @@ var Workspace = (() => {
       if (kind === "opinions") check(old.owner === p.id, "只能修改本人的合同审查意见书");
     }
     const v = { ...values }, title = (v.title || label(s, v.caseId) + " · " + specs[kind].noun).trim(), team2 = v.team, caseId = v.caseId;
+    if (kind === "imports") {
+      v.oldNo = v.oldNo?.trim();
+      check(v.oldNo, "请填写原台账编号");
+      const key = v.type + "	" + v.oldNo;
+      const taken = batchNumbers ? batchNumbers.has(key) : importNumberTaken(s, v, old);
+      check(!taken, "该类型的原编号已存在，请核对业务台账");
+      batchNumbers?.add(key);
+    }
     if (kind === "intake") {
       delete v.intakeNo;
       const previous = intakeFiles(old?.data || {});
@@ -1475,7 +1516,14 @@ var Workspace = (() => {
     r.team = specs[kind]?.fields.some((f) => f.key === "team") ? team2 ?? old?.team ?? "" : get(s, caseId)?.team ?? r.team;
     r.caseId = caseId || "";
     r.data = { ...r.data, ...v };
-    if (kind === "letters") prepareLetter(s, get(s, r.caseId), r.data);
+    if (kind === "letters" || kind === "seals") {
+      delete r.data.letterFirmName;
+      delete r.data.template;
+      if (kind === "letters") {
+        prepareLetter(s, get(s, r.caseId), r.data);
+        if (liveIntakeStores.has(s) && r.data.documentMode === "模板生成") r.data.materials = "";
+      }
+    }
     if (kind === "intake" && !r.data.caseNo && (before.type !== r.data.type || !r.data.intakeNo)) {
       delete r.data.intakeNo;
       if (!liveIntakeStores.has(s)) assignDemoIntakeNumber(s, r);
@@ -1723,6 +1771,14 @@ var Workspace = (() => {
       const linked = get(s, r.caseId);
       prepareLetter(s, linked, d);
       confirmLetter(d, linked?.data.type);
+      if (d.documentMode === "模板生成" && (liveIntakeStores.has(s) || s.firmProfile?.name !== void 0))
+        check(hasFirmName(s.firmProfile?.name), "请管理员先在「系统设置 → 律所基础信息」填写律所全称，再提交模板开函");
+    }
+    if (r.kind === "letters" && !d.letterBody && d.documentMode !== "上传原件" || r.kind === "seals" && d.sealMode !== "图片盖章") {
+      const name2 = s.firmProfile?.name ?? (liveIntakeStores.has(s) ? "" : "明衡律师事务所");
+      d.letterFirmName = hasFirmName(name2) ? name2 : "";
+      d.template = rule(s, "文书模板", r.kind === "letters" ? "本所就下列事项向贵单位致函。" : "", d.type);
+      if (r.kind === "letters" && d.documentMode === "模板生成" && liveIntakeStores.has(s)) d.materials = "";
     }
     if (r.kind === "seals" && d.type === "人口信息查询") requireCase(s, r);
     if (needsConflictCheck(r) && r.kind !== "intake") {
@@ -1738,7 +1794,7 @@ var Workspace = (() => {
       delete d.conflictDecision;
     }
     if (r.kind === "letters" && d.documentMode === "上传原件") check(list(d.materials).length, "请上传函件原件");
-    if (["seals", "letters"].includes(r.kind) && d.sealMode === "图片盖章" && !(r.kind === "letters" && d.letterBody)) {
+    if (["seals", "letters"].includes(r.kind) && d.sealMode === "图片盖章" && !(r.kind === "letters" && d.documentMode === "模板生成")) {
       const originals = list(d.materials);
       check(originals.length === 1 && /\.(docx|pdf)$/i.test(originals[0].split("~")[0]), "图片盖章请提交一份 PDF 或 DOCX 合同原件");
     }
@@ -2297,7 +2353,7 @@ var Workspace = (() => {
           r.data.issuedNo = prefix + String(seq).padStart(4, "0") + "号";
         } else r.data.issuedNo = nextNumber(s, "issuedNo", configured(s, "函号", r.data.type) + "-" + day().slice(0, 4) + "-");
         r.data.issuedDay = day();
-        r.data.template = r.data.letterBody || rule(s, "文书模板", "", r.data.type);
+        if (r.data.letterBody) r.data.template = r.data.letterBody;
         r.status = "已签发";
         break;
       case "作废":
@@ -2318,12 +2374,6 @@ var Workspace = (() => {
       }
       case "确认补录": {
         check(allowed(s, p, "imports", "配置") && r.status === "待核实", "请核对补录行");
-        check(
-          !of(s, "imports").some(
-            (x) => x.id !== r.id && x.data.oldNo === r.data.oldNo && x.data.type === r.data.type && x.status === "已确认"
-          ),
-          "存在相同类型及旧编号"
-        );
         check(
           !r.data.expected || cents(r.data.expected) === cents(r.data.amount),
           "补录金额与原账金额存在差额，请退回修订"
@@ -4322,7 +4372,7 @@ var Workspace = (() => {
     letter: "letters",
     client: "clients"
   };
-  function writeForm(s, p, kind, v, id, recordId) {
+  function writeForm(s, p, kind, v, id, recordId, batchNumbers) {
     if (kind === "intake" && "materials" in v) throw Error("请重新打开受案申请，在「合同上传」中单独上传合同附件");
     if (id && kind === "office") check(!get(s, id)?.data.projectId, "请在项目详情办理此审批");
     if (kind === "departments") check(p.data.accountManager === "是", "需要人员与组织管理权限");
@@ -4388,9 +4438,7 @@ var Workspace = (() => {
     if (kind !== "intake") {
       for (const f of spec.fields) if (f.required) check(v[f.key]?.trim(), "请填写" + f.label);
     }
-    if (kind === "imports")
-      check(!of(s, "imports").some((r) => r.id !== id && r.status !== "已删除" && r.data.type === v.type && r.data.oldNo === v.oldNo), "该类型的原台账编号已经存在");
-    return save(s, p, kind, { ...v, ...mapPoint }, id, recordId);
+    return save(s, p, kind, { ...v, ...mapPoint }, id, recordId, batchNumbers);
   }
   function sealLibraryAccess(s, user, write) {
     const p = actor(s, user);
@@ -4503,36 +4551,18 @@ var Workspace = (() => {
     } else if (c.type === "import") {
       check(menu("imports") && allowed(s, p, "imports", "配置") && allowed(s, p, "imports", "编辑"), "无权导入台账");
       check(c.lines?.length && c.lines.length <= 500, "请提供 1 至 500 行台账");
-      const occupied = new Set(importNumbers(s));
+      const occupied = importNumbers(s);
       for (const { excelRow, ...line } of c.lines) {
         try {
-          const key = line.type + "	" + line.oldNo;
-          check(line.oldNo?.trim() && !occupied.has(key), "原编号已存在，请更新表格后重新预览");
           if (["合同", "押金期初"].includes(line.type))
             check(get(s, line.caseId)?.data.caseNo, "请关联已立案案件");
-          writeForm(s, p, "imports", line);
-          occupied.add(key);
+          writeForm(s, p, "imports", line, void 0, void 0, occupied);
         } catch (error) {
           throw Error("第 " + excelRow + " 行：" + (error instanceof Error ? error.message : String(error)));
         }
       }
     } else throw Error("未知操作");
     return s;
-  }
-  function importNumbers(s) {
-    const historical = {
-      intake: ["案件", "caseNo"],
-      contracts: ["合同", "oldNo"],
-      letters: ["公函", "issuedNo"],
-      seals: ["用印", "issuedNo"],
-      archives: ["档案", "archiveNo"]
-    };
-    return s.rows.flatMap((r) => {
-      if (r.status === "已删除") return r.kind === "intake" && r.data.intakeNo ? ["案件	" + r.data.intakeNo] : [];
-      if (r.kind === "imports") return [r.data.type + "	" + r.data.oldNo];
-      const target = historical[r.kind];
-      return target ? [...new Set([r.data.oldNo, r.data.intakeNo, r.data[target[1]]].filter(Boolean))].map((no) => target[0] + "	" + no) : [];
-    });
   }
   function ledgerScope(s, id, module, page) {
     const p = actor(s, id);
@@ -4551,7 +4581,7 @@ var Workspace = (() => {
     if (page === "imports" && q.intent === "preview") {
       check(allowed(s, p, page, "编辑") && allowed(s, p, page, "配置"), "无权导入台账");
       return {
-        occupied: importNumbers(s),
+        occupied: [...importNumbers(s)],
         ...q.caseDirectory === "yes" ? {
           lawyers: Object.fromEntries(of(s, "people").filter((user) => user.status === "启用").map((user) => [user.data.account, user.id])),
           teams: Object.fromEntries(assignableTeams(s, p).map((team2) => [team2.title, team2.id]))

@@ -25,6 +25,10 @@ async function submit(kind, title) {
   await ui.send(phone)
   return f.wait(kind, title, '审批中')
 }
+test('管理员和普通律师的手机首页与网页导航均显示本所简称', async () => {
+  for (const page of [phone,reviewer]) await page.locator('.brand-name').filter({hasText:'远山律所'}).first().waitFor()
+  for (const page of [pc,desk]) await page.locator('.nav-brand').filter({hasText:'远山律所'}).first().waitFor({state:'attached'})
+})
 test('手机受案校验必传合同，独立上传其他附件，电脑通过后沿用编号', async () => {
   const title = '手机受案'
   await ui.intake(phone, title)
@@ -70,6 +74,26 @@ test('手机申请刑函，电脑终审，核验 Word 后登记签发', async ()
   await ui.pcApprove(desk, title)
   const issued = await issue(title, '测试当事人', '刑事一般格式')
   await verifyLetterDownload(phone, issued)
+})
+test('手机申请普通会见函，电脑终审生成 Word 并登记签发，手机可下载同一份文件', async () => {
+  const title='手机普通会见函'
+  await ui.launch(phone,'开函申请')
+  await ui.choose(phone,'path','历史案件')
+  await ui.choose(phone,'type','会见函')
+  await ui.fill(phone,{title,oldNo:'QA-见001',proof:'历史卷宗',party:'会见测试甲',recipient:'示例看守所'})
+  const pending=await submit('letters',title)
+  assert.ok(!pending.data.materials)
+  await ui.pcApprove(desk,title)
+  const ready=await f.wait('letters',title,'待签发')
+  assert.match(ready.data.materials,/会见函\.docx~/)
+  assert.ok(!ready.data.letterNo)
+  assert.equal(ready.data.letterFirmName,'远山律师事务所')
+  await f.checkDoc(ready,'会见测试甲')
+  await ui.pcIssue(pc,title)
+  const issued=await f.wait('letters',title,'已签发')
+  assert.match(issued.data.issuedNo,/^手机函-\d{4}-\d{4}$/)
+  assert.equal(issued.data.materials,ready.data.materials)
+  await verifyLetterDownload(phone,issued)
 })
 test('电脑申请民函，手机终审，电脑登记签发', async () => {
   const title = '电脑民事公函'

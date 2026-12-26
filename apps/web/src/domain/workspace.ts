@@ -12,6 +12,7 @@ import {
   canSee,
   check,
   get,
+  importNumbers,
   indexedQueryStore,
   insert,
   issues,
@@ -357,7 +358,7 @@ const refs: Record<string, string> = {
   letter: 'letters',
   client: 'clients',
 }
-function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordId?: string) {
+function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordId?: string, batchNumbers?: Set<string>) {
   if (kind === 'intake' && 'materials' in v) throw Error('请重新打开受案申请，在「合同上传」中单独上传合同附件')
   if (id && kind === 'office') check(!get(s,id)?.data.projectId,'请在项目详情办理此审批')
   if (kind === 'departments') check(p.data.accountManager === '是', '需要人员与组织管理权限')
@@ -429,10 +430,7 @@ function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordI
   }
   if (kind !== 'intake')
     for (const f of spec.fields) if (f.required) check(v[f.key]?.trim(), '请填写' + f.label)
-  if (kind === 'imports')
-    check(!of(s,'imports').some(r => r.id !== id && r.status !== '已删除' && r.data.type === v.type &&
-      r.data.oldNo === v.oldNo), '该类型的原台账编号已经存在')
-  return save(s, p, kind, { ...v,...mapPoint }, id, recordId)
+  return save(s, p, kind, { ...v,...mapPoint }, id, recordId, batchNumbers)
 }
 export function sealLibraryAccess(s: Store, user: string, write: boolean) {
   const p = actor(s,user)
@@ -558,33 +556,19 @@ export function execute(s: Store, id: string, module: string, c: Command, record
   } else if (c.type === 'import') {
     check(menu('imports') && allowed(s, p, 'imports', '配置') && allowed(s, p, 'imports', '编辑'), '无权导入台账')
     check(c.lines?.length && c.lines.length <= 500, '请提供 1 至 500 行台账')
-    const occupied = new Set(importNumbers(s))
+    // Recheck against the latest snapshot once for the entire batch, not once per line.
+    const occupied = importNumbers(s)
     for (const { excelRow, ...line } of c.lines!) {
       try {
-        const key = line.type + '\t' + line.oldNo
-        check(line.oldNo?.trim() && !occupied.has(key), '原编号已存在，请更新表格后重新预览')
         if (['合同', '押金期初'].includes(line.type))
           check(get(s, line.caseId)?.data.caseNo, '请关联已立案案件')
-        writeForm(s, p, 'imports', line)
-        occupied.add(key)
+        writeForm(s, p, 'imports', line, undefined, undefined, occupied)
       } catch (error) {
         throw Error('第 ' + excelRow + ' 行：' + (error instanceof Error ? error.message : String(error)))
       }
     }
   } else throw Error('未知操作')
   return s
-}
-
-function importNumbers(s: Store) {
-  const historical: Record<string, [string, string]> = {
-    intake: ['案件', 'caseNo'], contracts: ['合同', 'oldNo'], letters: ['公函', 'issuedNo'], seals:['用印','issuedNo'], archives: ['档案', 'archiveNo'],
-  }
-  return s.rows.flatMap((r) => {
-    if (r.status === '已删除') return r.kind === 'intake' && r.data.intakeNo ? ['案件\t' + r.data.intakeNo] : []
-    if (r.kind === 'imports') return [r.data.type + '\t' + r.data.oldNo]
-    const target = historical[r.kind]
-    return target ? [...new Set([r.data.oldNo, r.data.intakeNo, r.data[target[1]]].filter(Boolean))].map((no) => target[0] + '\t' + no) : []
-  })
 }
 
 export function ledgerScope(s:Store,id:string,module:string,page:string) {
@@ -607,7 +591,7 @@ export function query(source: Store, id: string, module: string, q: Data, delive
   if (page === 'imports' && q.intent === 'preview') {
     check(allowed(s, p, page, '编辑') && allowed(s, p, page, '配置'), '无权导入台账')
     return {
-      occupied: importNumbers(s),
+      occupied: [...importNumbers(s)],
       ...(q.caseDirectory === 'yes' ? {
         lawyers: Object.fromEntries(of(s,'people').filter(user => user.status === '启用')
           .map(user => [user.data.account,user.id])),

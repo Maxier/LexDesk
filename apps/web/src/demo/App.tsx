@@ -25,6 +25,7 @@ import {
 } from '@ant-design/icons'
 import { PageContainer, ProLayout } from '@ant-design/pro-components'
 import {
+  Alert,
   App as AntApp,
   Avatar,
   Badge,
@@ -45,6 +46,7 @@ import 'dayjs/locale/zh-cn'
 import { lazy, Suspense, useCallback, useEffect, useState, useRef } from 'react'
 import { groups as modules, list, pages as modulePages, type Data, type Row, type Store } from './catalog'
 import { timelineAvailable } from '../domain/caseTimeline'
+import { setupProgress } from '../domain/firmSetup'
 import { DemoContext } from './context'
 import './demo.css'
 import { AppearanceProvider, ThemeMenu, useAppearance } from '../Appearance'
@@ -472,6 +474,8 @@ function Shell({ live }: { live?: LiveSession }) {
     ...recordSearch.map(r => ({ key: 'record-' + r.id, title: r.title, meta: recordNumber(s,r), select: () => open(r) })),
   ]
   const highlighted = Math.min(resultIndex, results.length - 1)
+  const [hideSetup,setHideSetup]=useState(false)
+  const setup = live && page==='home' && auth.menus.has('firmProfile') && !hideSetup ? setupProgress(s,auth.menus.has('flows')) : null
   const home = page === 'home',
     title = pages[page] || '页面未找到'
   useEffect(() => {
@@ -605,6 +609,8 @@ function Shell({ live }: { live?: LiveSession }) {
             <WorkspaceStart title={title} />
             <Suspense key={page} fallback={<Skeleton active />}>
               <div className="workspace-view" role="region" aria-label={title}>
+              {live && query.get('fromSetup')==='1' && auth.menus.has('firmProfile') && page!=='firmProfile' &&
+                <Button style={{marginBottom:12}} onClick={()=>go('firmProfile',{section:'guide'})}>返回首次使用引导</Button>}
               {!pages[page] ? (
                 <Result
                   status="404"
@@ -618,7 +624,7 @@ function Shell({ live }: { live?: LiveSession }) {
                   extra={<Button onClick={() => go('home')}>返回工作台</Button>}
                 />
               ) : page === 'firmProfile' ? (
-                <FirmProfilePanel />
+                <FirmProfilePanel permissions={live?.permissions}/>
               ) : live && page === 'people' && p.data.accountManager === '是' ? (
                 <PeoplePanel
                   embedded
@@ -629,7 +635,15 @@ function Shell({ live }: { live?: LiveSession }) {
               ) : live && page === 'people' ? (
                 <Result status="403" title="人员账号管理需要人员管理授权" />
               ) : home ? (
-                <Home />
+                <>
+                  {setup && setup.done<setup.total && <Alert style={{marginBottom:16,flexWrap:'wrap',gap:10}}
+                    type="info" showIcon title={'首次使用引导 · 已就绪 '+setup.done+' / '+setup.total}
+                    description={setup.checks[0]?'继续核对编号、收费、人员和审批流程。':'请先填写律所全称，再配置编号、模板和审批流程。'}
+                    action={<div><Button type="primary" onClick={()=>go('firmProfile',{section:'guide'})}>
+                      {setup.checks[0]?'继续设置':'开始设置'}</Button>
+                      <Button type="text" onClick={()=>setHideSetup(true)}>稍后设置</Button></div>}/>}
+                  <Home />
+                </>
               ) : page === 'caseTimeline' ? (
                 <CaseTimeline key={p.id}/>
               ) : page === 'tools' ? (

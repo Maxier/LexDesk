@@ -19,8 +19,9 @@ import {
 import { useEffect, useState, type ReactNode } from 'react'
 import { historicalForm, type TimelineNode } from '../domain/caseTimeline'
 import type { OverlayMotion } from '../interaction'
-import { canOperate, confirmParty, partyLinks, recordNumber } from '../domain/model'
+import { canOperate, confirmParty, importNumberTaken, partyLinks, recordNumber } from '../domain/model'
 import { intakeFiles } from '../domain/intakeForm'
+import { ruleExample } from '../domain/firmIdentity'
 import { ArchiveDirectory } from './ArchiveDirectory'
 import { loanFiles } from './live'
 import StampDialog from './StampDialog'
@@ -127,7 +128,7 @@ function DataList({ values, kind }: { values: Data; kind: string }) {
 export function Detail({ row: r, close, timeline, ...motion }: {
   row: Row; close: () => void; timeline?:{node?:TimelineNode; footer:ReactNode}
 } & OverlayMotion) {
-  const { s, p, page, go, act, open, edit, live, firmName, commit } = useDemo(),
+  const { s, p, page, go, act, open, edit, live, commit } = useDemo(),
     a = access(s, p),
     [tab, setTab] = useState('info')
   const head=useRef<HTMLDivElement>(null)
@@ -139,7 +140,10 @@ export function Detail({ row: r, close, timeline, ...motion }: {
   const dataSource = source || r
   const sameRound = isTask && source && r.data.instanceId === source.data.instanceId
   const pastForm = timeline && historicalForm(r)
-  const letter = dataSource.kind==='letters' && dataSource.data.letterNo ? dataSource.data : undefined
+  const letter = (!isTask || sameRound) && dataSource.kind==='letters' && dataSource.data.letterNo ? dataSource.data : undefined
+  const generatedAttachment = sameRound && !letter && dataSource.kind==='letters' &&
+    dataSource.data.documentMode==='模板生成' && !JSON.parse(r.data.snapshot || '{}').materials
+    ? dataSource.data.materials : ''
   const priorLetter = r.kind==='letters' ? firstLetter(s,r) : undefined
   const missingDeposit = r.kind==='letters' && r.caseId && !priorLetter && !exempt(s,r.caseId)
     && !['调查专用证明','介绍信'].includes(r.data.type) && !rule(s,'首函押金').trim()
@@ -209,6 +213,9 @@ export function Detail({ row: r, close, timeline, ...motion }: {
       {letter && <DetailSection title="审批生成的公函">
         <p>{letter.letterNo}　{letter.letterDate}</p>
         {letter.materials && <Attachment title={letter.materials.split('~')[0]} id={letter.materials}/>}
+      </DetailSection>}
+      {generatedAttachment && <DetailSection title="审批生成的函件">
+        <Attachment title={generatedAttachment.split('~')[0]} id={generatedAttachment}/>
       </DetailSection>}
       {dataSource.data.stampedFile && <DetailSection title="盖章件">
         {dataSource.data.usedSealName && <p>实际使用印章　{dataSource.data.usedSealName}</p>}
@@ -310,7 +317,7 @@ export function Detail({ row: r, close, timeline, ...motion }: {
             (r.data.expected
               ? '与原账差额 ¥' + money(Number(r.data.amount) - Number(r.data.expected)) + '　'
               : '') +
-            (of(s, 'imports').some((x) => x.id !== r.id && x.data.type === r.data.type && x.data.oldNo === r.data.oldNo)
+            (importNumberTaken(s, r.data, r)
               ? '发现重复旧编号，请核对'
               : '旧号未重复')
           }
@@ -344,9 +351,7 @@ export function Detail({ row: r, close, timeline, ...motion }: {
           description={
             r.data.type === '首函押金'
               ? '首次开函 ¥' + money(r.data.value) + '，同案再次开函 ¥0.00'
-              : r.data.type === '案号' || r.data.type === '函号'
-                ? r.data.value + '-001'
-                : r.data.value
+              : ruleExample(r.data.type, r.data.value, day().slice(0,4))
           }
         />
       )}
@@ -422,10 +427,12 @@ export function Detail({ row: r, close, timeline, ...motion }: {
       label: '文书预览',
       // A custom layout or an older approval without letterhead snapshots can only
       // be reproduced faithfully by the immutable Word attachment.
-      children: letter && (letter.letterTemplateCustom==='1' || !letter.letterFirmName) ? (
+      children: !r.data.letterFirmName || letter?.letterTemplateCustom==='1' ? (
         <Space orientation="vertical">
-          <Typography.Text>请下载审批时生成的 Word 原件查看版式并打印。</Typography.Text>
-          {letter.materials && <Attachment id={letter.materials} title={letter.materials.split('~')[0]}/>}
+          <Typography.Text>{letter?.letterTemplateCustom==='1'
+            ? '请下载审批时生成的 Word 原件查看版式并打印。'
+            : '该记录未保存当时的律所抬头，请以原始文书为准。'}</Typography.Text>
+          {list(r.data.materials).map(id=><Attachment key={id} id={id} title={id.split('~')[0]}/>)}
         </Space>
       ) : (
         <>
@@ -441,11 +448,11 @@ export function Detail({ row: r, close, timeline, ...motion }: {
               {letter.secondPhone && <p>律师电话：{letter.secondPhone}。</p>}
               {letter.letterAddress && <p>送达地址：{letter.letterAddress}。</p>}
             </> : <>
-            <small>{firmName}</small>
+            <small>{r.data.letterFirmName}</small>
             <h2>{r.data.type || '业务公函'}</h2>
             <p>{r.data.issuedNo || '待签发编号'}</p>
             <p>{r.data.recipient}：</p>
-            <p>{r.data.template || rule(s, '文书模板', '', r.data.type)}</p>
+            {r.data.template && <p style={{whiteSpace:'pre-line'}}>{r.data.template}</p>}
             <p>事项　{r.title}</p>
             <p>当事人　{r.data.party || label(s, r.data.client)}</p>
             {(['plaintiff','defendingParty','representedParty','suspect','principal','cause'] as const).filter(k=>r.data[k]).map(k=><p key={k}>{fieldName(r.kind,k)}　{r.data[k]}</p>)}

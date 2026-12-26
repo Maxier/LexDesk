@@ -13,6 +13,7 @@ import {
   type Store,
 } from './catalog'
 import { amountOf, cents, day, stamp } from './format'
+import { hasFirmName } from './firmIdentity'
 import { examineConflicts, reviewEvidence } from './conflictReview'
 import { leaveDetails, leaveFields, leaveFieldShown } from './leave'
 import { intakeFiles, intakeMaterialRequirement, missingIntakeDetails } from './intakeForm'
@@ -419,10 +420,40 @@ export function firstLetter(s: Store, r: Row) {
       (r.caseId ? x.caseId === r.caseId : !x.caseId && x.data.oldNo && x.data.oldNo === r.data.oldNo),
   )
 }
+// Keep the Excel preview, manual entry and final posting consistent with the
+// ledger indexes. A letter reserves its number at approval, before registration.
+const importLedgers: Record<string, { type: string; reserved: string[] }> = {
+  intake: { type: '案件', reserved: ['intakeNo', 'caseNo'] },
+  letters: { type: '公函', reserved: ['letterNo', 'issuedNo'] },
+  contracts: { type: '合同', reserved: [] },
+  seals: { type: '用印', reserved: ['issuedNo'] },
+  archives: { type: '档案', reserved: ['archiveNo'] },
+}
+const importType = (r: Row) => r.kind === 'imports' ? r.data.type : importLedgers[r.kind]?.type
+function importRowNumbers(r: Row) {
+  const numbers = (importLedgers[r.kind]?.reserved ?? []).map(key => r.data[key])
+  if (r.status !== '已删除') numbers.push(r.data.oldNo)
+  return numbers.filter(Boolean).map(no => no.trim())
+}
+export function importNumbers(s: Store) {
+  const occupied = new Set<string>()
+  for (const row of s.rows) {
+    const type = importType(row)
+    if (type) for (const no of importRowNumbers(row)) occupied.add(type + '\t' + no)
+  }
+  return occupied
+}
+export function importNumberTaken(s: Store, data: Data, current?: Row) {
+  const number = data.oldNo?.trim()
+  if (!number) return false
+  return s.rows.some(row => row.id !== current?.id && row.id !== current?.data.posted &&
+    importType(row) === data.type && importRowNumbers(row).includes(number))
+}
 function postingFromImport(s: Store, p: Row, r: Row) {
   const d = r.data,
     dateText = day(),
     caseId = r.caseId
+  check(!importNumberTaken(s, d, r), '编号已出现在业务台账')
   if (d.type === '押金期初') {
     requireCase(s, r)
     check(cents(d.amount) >= 0, '期初押金不可为负数')
@@ -437,13 +468,6 @@ function postingFromImport(s: Store, p: Row, r: Row) {
   }
   const [kind, status] = keys[d.type] || []
   check(kind, '未知的补录类别')
-  check(
-    !s.rows.some(x => x.kind === kind && (
-      (kind === 'intake' && x.data.intakeNo === d.oldNo) ||
-      (x.status !== '已删除' && [x.data.oldNo, x.data.caseNo, x.data.issuedNo, x.data.archiveNo].includes(d.oldNo))
-    )),
-    '编号已出现在业务台账',
-  )
   if (kind === 'contracts') requireCase(s, r)
   const data: Data = {
     oldNo: d.oldNo,
@@ -634,7 +658,7 @@ export function editable(r: Row) {
     return !['已确认', '已取消', '已删除'].includes(r.status)
   return ['草稿', '待补正', '已撤回', '待提交', '已记录'].includes(r.status)
 }
-export function save(s: Store, p: Row, kind: string, values: Data, id = '', recordId?: string) {
+export function save(s: Store, p: Row, kind: string, values: Data, id = '', recordId?: string, batchNumbers?: Set<string>) {
   check(kind!=='deposits' || !!id,'退押请在归档流程由财务办理')
   if (kind==='receipts') check(isFinance(s,p),'请由财务登记或修改到账')
   check(kind!=='shares','请从已核销的律师费创建创收分配')
@@ -655,6 +679,14 @@ export function save(s: Store, p: Row, kind: string, values: Data, id = '', reco
     title = (v.title || label(s, v.caseId) + ' · ' + specs[kind].noun).trim(),
     team = v.team,
     caseId = v.caseId
+  if (kind === 'imports') {
+    v.oldNo = v.oldNo?.trim()
+    check(v.oldNo, '请填写原台账编号')
+    const key = v.type + '\t' + v.oldNo
+    const taken = batchNumbers ? batchNumbers.has(key) : importNumberTaken(s, v, old)
+    check(!taken, '该类型的原编号已存在，请核对业务台账')
+    batchNumbers?.add(key)
+  }
   if (kind === 'intake') {
     delete v.intakeNo
     const previous = intakeFiles(old?.data || {})
@@ -717,7 +749,15 @@ export function save(s: Store, p: Row, kind: string, values: Data, id = '', reco
   r.team = specs[kind]?.fields.some(f=>f.key==='team') ? (team ?? old?.team ?? '') : (get(s,caseId)?.team ?? r.team)
   r.caseId = caseId || ''
   r.data = { ...r.data, ...v }
-  if (kind==='letters') prepareLetter(s,get(s,r.caseId),r.data)
+  if (kind==='letters' || kind==='seals') {
+    // A corrected draft must get a fresh, server-owned snapshot on resubmission.
+    delete r.data.letterFirmName
+    delete r.data.template
+    if (kind==='letters') {
+      prepareLetter(s,get(s,r.caseId),r.data)
+      if (liveIntakeStores.has(s) && r.data.documentMode==='模板生成') r.data.materials=''
+    }
+  }
   if (kind === 'intake' && !r.data.caseNo && (before.type !== r.data.type || !r.data.intakeNo)) {
     delete r.data.intakeNo
     if (!liveIntakeStores.has(s)) assignDemoIntakeNumber(s, r)
@@ -973,6 +1013,17 @@ export function submit(s: Store, p: Row, r: Row) {
     const linked=get(s,r.caseId)
     prepareLetter(s,linked,d)
     confirmLetter(d,linked?.data.type)
+    if (d.documentMode === '模板生成' && (liveIntakeStores.has(s) || s.firmProfile?.name !== undefined))
+      check(hasFirmName(s.firmProfile?.name), '请管理员先在「系统设置 → 律所基础信息」填写律所全称，再提交模板开函')
+  }
+  if ((r.kind==='letters' && !d.letterBody && d.documentMode!=='上传原件') ||
+      (r.kind==='seals' && d.sealMode!=='图片盖章')) {
+    // Ordinary letters and offline seal previews use the same wording and
+    // letterhead throughout this approval round, even if the firm is renamed.
+    const name=s.firmProfile?.name ?? (liveIntakeStores.has(s) ? '' : '明衡律师事务所')
+    d.letterFirmName=hasFirmName(name) ? name : ''
+    d.template=rule(s,'文书模板',r.kind==='letters' ? '本所就下列事项向贵单位致函。' : '',d.type)
+    if (r.kind==='letters' && d.documentMode==='模板生成' && liveIntakeStores.has(s)) d.materials=''
   }
   if (r.kind==='seals' && d.type==='人口信息查询') requireCase(s,r)
   if (needsConflictCheck(r)&&r.kind!=='intake'){
@@ -988,7 +1039,7 @@ export function submit(s: Store, p: Row, r: Row) {
     delete d.conflictDecision
   }
   if (r.kind==='letters' && d.documentMode==='上传原件') check(list(d.materials).length,'请上传函件原件')
-  if (['seals','letters'].includes(r.kind) && d.sealMode === '图片盖章' && !(r.kind==='letters' && d.letterBody)) {
+  if (['seals','letters'].includes(r.kind) && d.sealMode === '图片盖章' && !(r.kind==='letters' && d.documentMode==='模板生成')) {
     const originals = list(d.materials)
     check(originals.length === 1 && /\.(docx|pdf)$/i.test(originals[0].split('~')[0]), '图片盖章请提交一份 PDF 或 DOCX 合同原件')
   }
@@ -1562,7 +1613,7 @@ export function workflowAction(s: Store, p: Row, r: Row, action: string, v: Data
         r.data.issuedNo = prefix + String(seq).padStart(4,'0') + '号'
       } else r.data.issuedNo = nextNumber(s,'issuedNo',configured(s,'函号',r.data.type)+'-'+day().slice(0,4)+'-')
       r.data.issuedDay = day()
-      r.data.template = r.data.letterBody || rule(s, '文书模板','',r.data.type)
+      if (r.data.letterBody) r.data.template = r.data.letterBody
       r.status = '已签发'
       break
     case '作废':
@@ -1583,16 +1634,6 @@ export function workflowAction(s: Store, p: Row, r: Row, action: string, v: Data
     }
     case '确认补录': {
       check(allowed(s,p,'imports','配置') && r.status === '待核实', '请核对补录行')
-      check(
-        !of(s, 'imports').some(
-          (x) =>
-            x.id !== r.id &&
-            x.data.oldNo === r.data.oldNo &&
-            x.data.type === r.data.type &&
-            x.status === '已确认',
-        ),
-        '存在相同类型及旧编号',
-      )
       check(
         !r.data.expected || cents(r.data.expected) === cents(r.data.amount),
         '补录金额与原账金额存在差额，请退回修订',
