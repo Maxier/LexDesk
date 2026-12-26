@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,6 +21,7 @@ internal sealed class ReadinessService(IDatabaseMaintenance database) : IReadine
 internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspaceCache cache, ISealService seals) : IWorkspaceService
 {
     private static readonly string ProjectionVersion = typeof(WorkspaceService).Module.ModuleVersionId.ToString("N");
+    private static readonly ConcurrentDictionary<(Guid Firm, string Source), TaskCompletionSource> OpinionIssues = new();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly Lazy<Jint.Prepared<Acornima.Ast.Script>> Bundle = new(() =>
     {
@@ -177,27 +179,45 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
         var payload = JsonSerializer.Serialize(request.Command, Json);
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(module + "\n" + payload)));
         var mutation = new Mutation(request.RequestId, actor.Id, fingerprint, module, request.Command.Action ?? request.Command.Type, Command:request.Command);
+        Task<bool> CommitAsync() => repository.ExecuteAsync(actor.FirmId, mutation, snapshot =>
+            JsonNode.Parse(Run(snapshot, actor.Id, "execute", payload, module))!.AsObject(), ct);
+        bool queued;
         if (request.Command is {Type:"action",Action:"通过",Id:not null} &&
             await repository.OpinionApprovalToIssueAsync(actor.FirmId,actor.Id,request.RequestId,request.Command.Id,ct) is { } pending)
         {
-            var state = await repository.ReadAsync(actor.FirmId,ct);
-            if (state.Store["rows"]!.AsArray().Any(r=>r!["id"]!.ToString()==request.Command.Id &&
-                r["kind"]!.ToString()=="tasks" && r["status"]!.ToString()=="审批中" &&
-                (pending.EngineTask is null || r["data"]?["engineTaskId"]?.ToString()==pending.EngineTask)))
+            // Do not render the same final decision once per competing reviewer.
+            // Wait without a database connection, then recheck the live task. The
+            // repository still enforces the decision and request ID across hosts.
+            var key = (actor.FirmId, pending.SourceId);
+            var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            while (OpinionIssues.GetOrAdd(key, turn) is var current && current != turn)
+                await current.Task.WaitAsync(ct);
+            try
             {
-                // Check the actual decision before rendering. The transaction repeats it after conversion.
-                var result = JsonNode.Parse(Run(state,actor.Id,"execute",payload,module))!;
-                var opinion = result["rows"]!.AsArray().Single(r=>r!["id"]!.ToString()==pending.SourceId && r["kind"]!.ToString()=="opinions")!;
-                if (pending.EngineTask is not null || opinion["status"]!.ToString()=="已签发")
+                var state = await repository.ReadAsync(actor.FirmId,ct);
+                if (state.Store["rows"]!.AsArray().Any(r=>r!["id"]!.ToString()==request.Command.Id &&
+                    r["kind"]!.ToString()=="tasks" && r["status"]!.ToString()=="审批中" &&
+                    (pending.EngineTask is null || r["data"]?["engineTaskId"]?.ToString()==pending.EngineTask)))
                 {
-                    var output = await seals.RenderOpinionAsync(actor,pending.SourceId,
-                        opinion["data"]!["materials"]!.ToString(),opinion["data"]!["placement"]!.ToString(),ct);
-                    mutation = mutation with { Opinion = output with { EngineTask = pending.EngineTask } };
+                    // Check the actual decision before rendering. The transaction repeats it after conversion.
+                    var result = JsonNode.Parse(Run(state,actor.Id,"execute",payload,module))!;
+                    var opinion = result["rows"]!.AsArray().Single(r=>r!["id"]!.ToString()==pending.SourceId && r["kind"]!.ToString()=="opinions")!;
+                    if (pending.EngineTask is not null || opinion["status"]!.ToString()=="已签发")
+                    {
+                        var output = await seals.RenderOpinionAsync(actor,pending.SourceId,
+                            opinion["data"]!["materials"]!.ToString(),opinion["data"]!["placement"]!.ToString(),ct);
+                        mutation = mutation with { Opinion = output with { EngineTask = pending.EngineTask } };
+                    }
                 }
+                queued = await CommitAsync();
+            }
+            finally
+            {
+                OpinionIssues.TryRemove(key, out _);
+                turn.SetResult();
             }
         }
-        var queued = await repository.ExecuteAsync(actor.FirmId, mutation, snapshot =>
-            JsonNode.Parse(Run(snapshot, actor.Id, "execute", payload, module))!.AsObject(), ct);
+        else queued = await CommitAsync();
         if (!queued) return null;
         // Each check borrows a connection only for the query, never during the delay.
         for (int i=0; ; i++)

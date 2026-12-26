@@ -16,7 +16,8 @@ try {
   }
   const selectTheme = async label => {
     await page.getByRole('button',{name:'切换主题'}).click()
-    await page.getByRole('menuitem',{name:label,exact:true}).click()
+    await page.getByRole('menuitem',{name:label,exact:true}).press('Enter')
+    await page.locator('button[aria-label="切换主题"][title="切换主题（'+label+'）"]').waitFor()
   }
   await page.goto(base)
   await page.getByRole('form', { name: '账号登录' }).waitFor()
@@ -109,7 +110,7 @@ try {
     ([,code,label,paletteGroup]) => ({code,label,paletteGroup,defaultRequired:false,defaultOptions:[]}))
   const api={
     'auth/me':{id:actor.id,displayName:actor.title,teams:[],permissions:['roles.manage','flows.edit','flows.publish']},
-    'oa/workspace':{firmName:'演示律所',store},
+    'oa/workspace':{firmName:'演示律所',store},'auth/appearance':{},
     'config/forms':[form],'config/forms/fixture':form,
     'config/forms/components':components,
     'config/flows':{roles:[],flows:[flow]},'config/flows/fixture':flow,

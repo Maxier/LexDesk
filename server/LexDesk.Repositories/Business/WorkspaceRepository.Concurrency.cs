@@ -90,6 +90,9 @@ internal sealed partial class WorkspaceRepository
             if (c?.Lines is { } lines)
                 foreach(var line in lines)
                     if (line.TryGetValue("contract",out var id)) keys.Add("record:"+id);
+            // A new intake has no record ID to lock yet. Serialize the firm's
+            // number allocation before reading the snapshot, as for issued letters.
+            if (c is { Type:"save", Kind:"intake" }) keys.Add("series:intake");
             if (c?.Action=="登记签发") keys.Add("series:issued");
             if (c?.Action=="确认档案与领导签字") keys.Add("series:archive");
             if (c?.Action is "核销分摊" or "登记收押" or "登记减免" or "收取归档保证金" or "登记开票" or "登记发票冲销" or "登记付款冲销" or "财务完结归档"

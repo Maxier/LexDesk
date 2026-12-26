@@ -191,8 +191,22 @@ class Handler(BaseHTTPRequestHandler):
         check_image = self.path == "/seal/validate-image"
         if not stamping and not check_image and (self.path != "/convert/" + ext or ext not in ("docx", "xlsx", "pdf")):
             return self.send_error(404)
-        if not slot.acquire(blocking=False):
+        # Independent API processes can share this worker. Allow a short handoff
+        # without running two memory-intensive conversions at the same time.
+        if not slot.acquire(timeout=2):
             return self.reply(503, "转换服务正忙，请稍后重试".encode())
+        try:
+            try:
+                response = self.process_document(ext, stamping, check_image)
+            finally:
+                # Cleanup must finish and the slot must be available before
+                # the client can receive success and start the next request.
+                slot.release()
+            self.reply(*response)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def process_document(self, ext, stamping, check_image):
         try:
             size = int(self.headers.get("Content-Length", 0))
             if check_image and not 0 < size <= 2 * 1024**2:
@@ -204,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) != size:
                 raise ValueError("文件上传不完整")
             if check_image:
-                return self.reply(200, stamp.validate_image(data).encode())
+                return 200, stamp.validate_image(data).encode()
             with tempfile.TemporaryDirectory() as temp:
                 if stamping:
                     mode, ext = stamping.groups()
@@ -233,17 +247,14 @@ class Handler(BaseHTTPRequestHandler):
                         result = stamp.render(reader, page, Path(temp), run)
                     elif mode.endswith("apply"):
                         result = stamp.apply(reader, page, data[original:], *(float(self.headers["X-"+k]) for k in ("Left","Top","Width")))
-                    self.reply(200, result, len(reader.pages), box, page_hash)
-                else:
-                    self.reply(200, convert(ext, data, Path(temp)))
+                    return 200, result, len(reader.pages), box, page_hash
+                return 200, convert(ext, data, Path(temp))
         except (ValueError, TimeoutError) as error:
-            self.reply(422, str(error).encode())
+            return 422, str(error).encode()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            raise
         except Exception:
-            self.reply(500, "转换失败，请检查文件并重试".encode())
-        finally:
-            slot.release()
+            return 500, "转换失败，请检查文件并重试".encode()
 
 
 if __name__ == "__main__":

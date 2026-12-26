@@ -10,7 +10,7 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
   const { vite, catalog, base } = await startWebTest('business')
   const browser = await chromium.launch({ executablePath: process.env.LEXDESK_BROWSER, headless: true })
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.goto(base)
@@ -36,6 +36,11 @@ test('逐页打开工作区，验证项目、用印签发、流程设计及发�
         } else if (processNames[menu.key]) {
           const links = page.locator('.ant-table-tbody .record-link')
           assert.equal(await page.getByRole('button',{name:'查看流程',exact:true}).count(),0)
+          if (menu.key === 'office') {
+            // Open the fixture via the normal filter rather than relying on its position in the first eight rows.
+            await page.getByRole('radio',{name:'外勤',exact:true}).press('Space')
+            await page.getByRole('radio',{name:'外勤',exact:true,checked:true}).waitFor()
+          }
           const application = menu.key === 'office' ? links.filter({hasText:'外勤申请'})
             : menu.key==='deposits' ? links.filter({hasText:'合同履行争议'}).first() : links.first()
           await application.click()

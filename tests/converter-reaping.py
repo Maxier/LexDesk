@@ -4,9 +4,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from threading import Timer
+from unittest.mock import Mock, patch
 
 from docx import Document
-from converter import convert
+from converter import Handler, convert, slot
 
 
 def zombies():
@@ -22,6 +24,36 @@ def zombies():
 
 
 class ConverterLifetime(unittest.TestCase):
+    @staticmethod
+    def request():
+        handler = Handler.__new__(Handler)
+        handler.path = "/convert/docx"
+        handler.headers = {"Content-Length": "2"}
+        handler.connection = Mock()
+        handler.rfile = io.BytesIO(b"QA")
+        statuses = []
+        def capture(status, *_):
+            free = slot.acquire(blocking=False)
+            if free:
+                slot.release()
+            statuses.append((status, free))
+        handler.reply = capture
+        with patch("converter.convert", return_value=b"%PDF-test"):
+            handler.do_POST()
+        return statuses
+
+    def test_reply_does_not_block_the_next_conversion(self):
+        self.assertEqual(self.request(), [(200, True)])
+
+    def test_brief_contention_waits_for_the_existing_conversion(self):
+        self.assertTrue(slot.acquire(blocking=False))
+        timer = Timer(0.15, slot.release)
+        timer.start()
+        try:
+            self.assertEqual(self.request(), [(200, True)])
+        finally:
+            timer.join()
+
     def test_office_helpers_are_reaped(self):
         document = Document()
         document.add_paragraph("QA")

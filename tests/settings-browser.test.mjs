@@ -10,7 +10,7 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
   const { vite, catalog, base } = await startWebTest('settings')
   const browser = await chromium.launch({ executablePath: process.env.LEXDESK_BROWSER, headless: true })
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.goto(base)
@@ -56,8 +56,18 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     const pageRows = dialog => dialog.getByRole('table',{name:'页面与操作授权'}).locator('tbody tr')
     await roleForm.getByText('已授权（2）',{exact:true}).click()
     assert.equal(await pageRows(roleForm).count(),2)
-    await roleForm.getByRole('combobox',{name:'筛选业务模块'}).click()
-    await page.locator('.ant-select-dropdown:visible').getByText('工作台',{exact:true}).click()
+    // Opening the select scrolls the long permission table. Choose by keyboard
+    // so a moving popup cannot intercept the click at its previous position.
+    const modulePicker = roleForm.getByRole('combobox',{name:'筛选业务模块'})
+    const selectModule = async (direction, title) => {
+      await modulePicker.press('Enter')
+      await page.locator('.ant-select-dropdown:visible').getByText(title,{exact:true}).waitFor()
+      await modulePicker.press(direction)
+      await modulePicker.press('Enter')
+      await roleForm.locator('.ant-select').getByText(title,{exact:true}).waitFor()
+    }
+    await selectModule('ArrowDown','工作台')
+    await roleForm.getByText('已授权（1）',{exact:true}).waitFor()
     assert.equal(await pageRows(roleForm).count(),1)
     await roleForm.getByRole('checkbox',{name:'我的工作台',exact:true}).click()
     await roleForm.getByText('当前范围内暂无已授权页面').waitFor()
@@ -65,8 +75,8 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     await roleForm.getByRole('button',{name:'查看全部页面'}).click()
     assert.equal(await pageRows(roleForm).count(),groups.find(group=>group.id==='work').pages.length)
     await roleForm.getByRole('checkbox',{name:'我的工作台',exact:true}).check()
-    await roleForm.getByRole('combobox',{name:'筛选业务模块'}).click()
-    await page.locator('.ant-select-dropdown:visible').getByText('全部模块',{exact:true}).click()
+    await selectModule('ArrowUp','全部模块')
+    await roleForm.getByText('已授权（2）',{exact:true}).waitFor()
     assert.equal(await roleForm.getByRole('checkbox',{name:'受案申请',exact:true}).isChecked(),true)
     await roleForm.getByRole('button', {name:/保\s*存/}).click()
     await roleForm.waitFor({state:'hidden'})
