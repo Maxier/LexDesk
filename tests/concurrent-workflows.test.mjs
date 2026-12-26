@@ -148,6 +148,16 @@ test('十个独立账号同时保存受案，同一年同一案类连续取号',
     '（'+d.date.slice(0,4)+'）律民代字第'+String(i+1).padStart(3,'0')+'号'))
 })
 
+test('受案取号后事务被中止，自动重试及重复提交仍只生成一份草稿',async()=>{
+  const user = users[0]
+  const title = '并发回滚受案'
+  const body = {requestId:randomUUID(),command:save('intake',{title,type:'刑事'},false)}
+  for (let n=0;n<2;n++) await post(user,pathFor('cases'),body,'POST',204)
+  const drafts = (await rows(user)).filter(r=>r.kind==='intake' && r.title===title)
+  assert.equal(drafts.length,1)
+  assert.equal(drafts[0].data.intakeNo,'（'+drafts[0].date.slice(0,4)+'）律刑代字第001号')
+})
+
 test('十名律师分别上传合同、同时送审，交叉批准后各案沿用受案编号',async()=>{
   await publish('受案')
   const prefix='批量送审受案'

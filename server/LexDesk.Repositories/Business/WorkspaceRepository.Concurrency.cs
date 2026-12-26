@@ -29,10 +29,25 @@ internal sealed partial class WorkspaceRepository
     {
         var task = await CountersignTaskAsync(firm,m,ct);
         var start = System.Diagnostics.Stopwatch.StartNew();
+        var retries = 0;
         while (true)
         {
-            var result = await TryExecuteAsync(firm,m,apply,task,ct);
-            if (result.HasValue) return result.Value;
+            try
+            {
+                var result = await TryExecuteAsync(firm,m,apply,task,ct);
+                if (result.HasValue) return result.Value;
+            }
+            catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.DeadlockDetected &&
+                m.Command is { Type:"save", Kind:"intake" } && m.ImportBatchId is null && m.Opinion is null)
+            {
+                // PostgreSQL aborted this transaction, including the number allocation.
+                // Retry the whole command with the same request ID and a fresh snapshot.
+                if (retries >= 3)
+                    throw new ApplicationFault(FaultKind.Conflict,"受案保存冲突，请稍后重试");
+                await Task.Delay(Random.Shared.Next(40,120) << retries,ct);
+                retries++;
+                continue;
+            }
             // The previous signature is still being projected by the workflow
             // worker. The transaction and all advisory locks have been released.
             if (start.Elapsed >= TimeSpan.FromSeconds(15))

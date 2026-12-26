@@ -1,5 +1,13 @@
 DO $$
 BEGIN
+    IF (SELECT last_value FROM test_intake_attempt) <> 2
+       OR (SELECT count(*) FROM oa_case WHERE title='并发回滚受案') <> 1 THEN
+        RAISE EXCEPTION 'Expected one aborted and one committed intake, without replaying the duplicate';
+    END IF;
+END $$;
+
+DO $$
+BEGIN
     IF (SELECT count(DISTINCT actor_name) FROM wf_approval_history h JOIN wf_approval_current c USING(firm_id,instance_id)
         WHERE c.title='十人全员会签' AND h.action='通过') <> 10
        OR (SELECT count(*) FROM wf_approval_history h JOIN wf_approval_current c USING(firm_id,instance_id)

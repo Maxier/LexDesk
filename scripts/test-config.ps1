@@ -130,6 +130,8 @@ try {
     if ($Concurrency) {
         Get-Content tests/legacy-refund-fixture.sql -Raw | docker @compose exec -T database psql -Xq -v ON_ERROR_STOP=1 -U lexdesk -d $dbName
         if ($LASTEXITCODE) { throw 'Legacy refund fixture failed.' }
+        Get-Content tests/intake-deadlock-fixture.sql -Raw | docker @compose exec -T database psql -Xq -v ON_ERROR_STOP=1 -U lexdesk -d $dbName
+        if ($LASTEXITCODE) { throw 'Intake rollback fixture failed.' }
         node --test tests/concurrent-workflows.test.mjs
         if ($LASTEXITCODE) { throw 'Concurrent workflow verification failed.' }
         Get-Content tests/verify-concurrency.sql -Raw | docker @compose exec -T database psql -Xq -v ON_ERROR_STOP=1 -U lexdesk -d $dbName

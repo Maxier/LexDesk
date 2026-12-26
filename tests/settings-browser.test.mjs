@@ -84,7 +84,10 @@ test('人员、角色、移动权限预览、客户保存和历史台账导入�
     assert.equal(await pageRows(roleEdit).count(),2)
     assert.equal(await roleEdit.getByRole('checkbox',{name:'我的工作台 · 导出'}).isChecked(),false)
     assert.equal(await roleEdit.getByRole('checkbox',{name:'我的工作台 · 编辑'}).isChecked(),true)
-    await roleEdit.getByRole('button',{name:'恢复我的工作台的默认操作'}).click()
+    const resetOperations = roleEdit.getByRole('button',{name:'恢复我的工作台的默认操作'})
+    await resetOperations.click()
+    // The reset button is removed on the render that drops the per-page override.
+    await resetOperations.waitFor({state:'detached'})
     assert.equal(await roleEdit.getByRole('checkbox',{name:'我的工作台 · 导出'}).isChecked(),true)
     await roleEdit.getByRole('button', {name:/保\s*存/}).click()
     await roleEdit.waitFor({state:'hidden'})
