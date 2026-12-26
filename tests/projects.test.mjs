@@ -2,14 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { login } from './session.mjs'
+import { exerciseBranches } from './approval-branches.mjs'
 
-test('真实项目立项、跨团队任务、不可替换的签发版本、合同核销、批准变更与结项归档',async()=>{
+test('真实项目立项、跨团队任务、不可替换的签发版本、合同核销、批准变更与结项归档',async t=>{
   const a=await login('admin',process.env.LEXDESK_CONFIG_TEST_A)
   const b=await login('lawyer.b',process.env.LEXDESK_CONFIG_TEST_B)
   const body=async(res,expected=200)=>{const text=await res.text();assert.equal(res.status,expected,text.slice(0,500));return text?JSON.parse(text):null}
   const view=async(user=a)=>body(await user.get('/api/oa/workspace'))
   const cmd=async(user,module,command,ok=true)=>{
-    const snap=await view(user),res=await user.write('/api/oa/'+module+'/commands','POST',{requestId:randomUUID(),revision:snap.revision,command})
+    const res=await user.write('/api/oa/'+module+'/commands','POST',{requestId:randomUUID(),command})
     if(ok)return body(res,204)
     assert.ok([400,403].includes(res.status),'Unexpected '+res.status+' '+await res.text())
   }
@@ -25,6 +26,13 @@ test('真实项目立项、跨团队任务、不可替换的签发版本、合�
   assert.ok(!(await view(b)).store.rows.some(r=>r.id===project.id))
   await run('维护成员',project.id,{lead:me,members:other,secret:'密件'},b,false)
   await run('提交立项',project.id)
+  await t.test('项目立项撤回、退补、拒绝后不能确认立项，须重新申请',async()=>{
+    const request = (await mine(project.id)).data.approvalId
+    await exerciseBranches(a,b,request,()=>run('提交立项',project.id))
+    await run('确认立项',project.id,{},a,false)
+    await run('提交立项',project.id)
+    assert.notEqual((await mine(project.id)).data.approvalId,request)
+  })
   async function approve(target,checkFile){
     const parent=await mine(target),req=await mine(parent.data.approvalId)
     const task=(await body(await b.get('/api/oa/approval/pages/pending'))).find(r=>r.data.source===req.id)
@@ -86,8 +94,11 @@ test('真实项目立项、跨团队任务、不可替换的签发版本、合�
   await approve(project.id);await run('确认结项',project.id);await run('项目归档',project.id,{location:'项目档案 A-01',handover:me})
   assert.equal((await mine(project.id)).status,'已归档')
   assert.equal(JSON.parse((await rows('projectArchives'))[0].data.manifest).length,2)
-  const source=(await view()).store.rows.find(r=>r.kind==='intake' && r.status==='办理中' && r.data.caseNo)
-  assert.ok(source)
+  // Historical import rows may have no subject. Use the approved V2 intake from the business suite.
+  const source=(await view()).store.rows.find(r=>r.kind==='intake' && r.title==='新版受案')
+  assert.equal(source?.status,'办理中')
+  assert.ok(source.data.caseNo)
+  assert.equal(source.data.subject,'合同')
   const fromCase={caseId:source.id,title:'已立案案件转项目',client:source.data.client,scope:source.data.subject,type:'争议解决',start:date,due:date,lead:me,team,budget:'0'}
   await run('建立项目',undefined,fromCase);await run('建立项目',undefined,fromCase,a,false)
   await run('上传版本',doc.id,{edition:'定稿',materials:final},a,false)

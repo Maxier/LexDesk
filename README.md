@@ -1,6 +1,17 @@
 # 律序 LexDesk 律所 OA
 
-默认首页为登录后的律所工作台，包含 11 个模块，共 48 个页面。原有业务范围见[功能清单](docs/律所OA前端功能清单.md)。业务数据保存在 PostgreSQL。当前账号所属的律所、角色、团队和事项关系决定可见记录。
+默认首页为登录后的律所工作台，包含 11 个模块，共 51 个页面。「统计报表」提供经营分析和律师个人分析，以及业务、财务台账汇总。原有业务范围见[功能清单](docs/律所OA前端功能清单.md)。业务数据保存在 PostgreSQL。当前账号所属的律所、角色、团队和事项关系决定可见记录。
+
+## 合同审查意见书
+
+升级时同步更新 API、文档转换服务和前端，运行数据库迁移 `037_contract_opinions.sql`。已有的用章申请权限会复制到独立的意见书页面，之后可以分别调整。
+
+1. 在「系统设置 → 角色管理 → 业务权限角色」中编辑「合同审查意见书审核人」，选择授权成员。初始成员为空，申请人须回避。多名审核人中任一人通过即可签发。
+2. 在「函件与用印 → 印章维护」中，选择一枚启用的印章并点击「设为意见书用章」。每所只能指定一枚。
+3. 律师在网页「函件与用印 → 合同审查意见书」或移动端「审查意见书」上传一份 PDF、DOC 或 DOCX，预览默认显示末页。选页、定位并确认后提交。
+4. 审核人在「待我审批」查看原件和位置。通过后自动生成带印章图片的 PDF，律师可在「我发起的」下载。退补或拒绝不会生成盖章件。印章版本或所选页版面变更后需要退补重提。
+
+运行 `./scripts/test-config.ps1 -Opinions` 可以在隔离数据库中验证意见书审批和盖章。
 
 ## 工作台入口
 
@@ -33,7 +44,7 @@ npm.cmd --prefix apps/web run dev
 | `LexDesk.Repositories` | SqlSugar 与 Npgsql、数据查询、事务、审计、迁移和开发数据初始化 |
 | `LexDesk.Common` | 应用错误和共用 JSON 配置 |
 
-每个业务模块在 `server/LexDesk.Api/Controllers/Business` 有对应的 Controller。`GET /api/oa/{module}/pages/{page}` 查询列表或报表，`POST /api/oa/{module}/commands` 提交表单和办理动作。写请求携带当前版本、唯一请求号以及 CSRF 凭据。相同请求重试只处理一次，过期版本返回 409。业务规则源文件在 `apps/web/src/domain`，.NET Service 使用 Jint 执行随程序集嵌入的规则。修改规则后运行 `node scripts/build-domain.mjs` 更新后端嵌入文件。
+每个业务模块在 `server/LexDesk.Api/Controllers/Business` 有对应的 Controller。`GET /api/oa/{module}/pages/{page}` 查询列表或报表，`POST /api/oa/{module}/commands` 提交表单和办理动作。写请求携带唯一请求号以及 CSRF 凭据。新建无需全所版本号。编辑时传入打开表单时的 `original` 和改动字段，服务端合并不同字段的修改。审批已经入队且尚未办完时返回 202，使用 `GET /api/oa/{module}/commands/{requestId}` 查询进度。业务规则源文件在 `apps/web/src/domain`，.NET Service 使用 Jint 执行随程序集嵌入的规则。修改规则后运行 `node scripts/build-domain.mjs` 更新后端嵌入文件。
 
 在「函件与用印 → 印章维护」录入印章名称、类别，上传 PNG 或 JPG 章图（最大 2 MB）并启用。主任和行政经办默认可以维护印章，其他岗位可在角色管理中授权。章图存入本所的私有 MinIO。
 
@@ -41,7 +52,7 @@ npm.cmd --prefix apps/web run dev
 
 「系统设置 → 业务规则与模板」可以按案件类型或案由关键词配置风险代理准入、按案件类型配置笔录与签约日期的最大间隔、按文书用途维护模板。介绍信与调查专用证明按年分别编号。首次启动开发试点时会补齐未绑定的标准审批流程和缺员的试点岗位，试点凭据由 Windows 加密保存在 `.local/pilot.*.xml`。
 
-Redis 缓存按律所、账号、授权指纹和数据版本区分的工作区与报表，短时不可用时从 PostgreSQL 重建。待办、复核结果、公告和日程的消息随业务单据一起写入事务发件箱。后台服务经 RabbitMQ 发布确认后标记已发送，消费者在收件箱事务完成后确认消费，重复投递按事件去重。附件由 API 授权上传和下载。受案材料、电子卷宗、导入原件、转换结果与合同盖章件存入私有 MinIO，PostgreSQL 保存索引与业务关联。普通附件单个上限 512 MB，支持多选。启动迁移会校验已有文件的 SHA-256 再清除数据库中的旧文件内容。
+业务提交只需发送 `requestId` 和 `command`。服务端在事务内读取最新记录，核对权限和业务状态，使用请求编号防止重复提交。查询先从 PostgreSQL 读取数据，再按律所、账号、数据内容、权限与查询条件复用 Redis 缓存结果。升级前备份三个数据库及存储卷，停旧 API 和审批进程后依次应用迁移至 043。040 删除 `oa_workspace.revision`，042 增加个人已读、业务编号和审批重试，043 增加单设备退出记录。同步更新审批进程、API、网页和手机端，旧客户端缺少 `original` 时必须升级后重新打开记录。待办、复核结果、公告和日程的消息随业务单据一起写入事务发件箱。后台服务经 RabbitMQ 发布确认后标记已发送，消费者在收件箱事务完成后确认消费，重复投递按事件去重。附件由 API 授权上传和下载。受案材料、电子卷宗、导入原件、转换结果与合同盖章件存入私有 MinIO，PostgreSQL 保存索引与业务关联。普通附件单个上限 512 MB，支持多选。启动迁移会校验已有文件的 SHA-256 再清除数据库中的旧文件内容。
 
 ## 历史台账与 Excel
 
@@ -59,6 +70,17 @@ API 在 `/api/oa/settings/import-batches` 接收文件，`GET /{id}` 读取本�
 
 升级会保留旧单据原文，并从业务表重新生成工作区视图。表间关联包含律所标识。电子阅卷按借阅人、审批状态、到期日及归档材料逐次校验下载。
 
+## Web 与小程序的登录拼图
+
+两个客户端使用同一套 LexDesk API。每次匿名登录先请求 `GET /api/auth/csrf`，保存响应 Cookie，并在后续 POST 请求中携带该 Cookie 和响应里的 `token`（请求头 `X-CSRF-TOKEN`）。小程序需自行保存并回传 Cookie，登录成功后同样保存会话 Cookie。
+
+1. 向 `POST /api/auth/login` 发送 `{ "username": "账号", "password": "密码" }`。登录成功返回 204。五分钟内同一账号连续输错三次，401 响应带有 `puzzleRequired: true`。已触发验证的账号直接登录会收到 403 和 `code: "puzzle_required"`。
+2. 用相同账号向 `POST /api/auth/puzzle` 发送 `{ "username": "账号" }`。响应含 `challengeId`、背景和拼块的 PNG Data URL（`background`、`piece`），以及原图像素尺寸 `width`、`height`、`pieceSize` 和拼块顶部位置 `y`。
+3. 用户松手时，将拼块左边缘相对背景左边缘的距离换算成原图像素，取整为 `x`。向 `POST /api/auth/puzzle/verify` 发送 `{ "username": "账号", "challengeId": "服务端返回的 ID", "x": 156 }`（数值仅为示例）。收到 403 和 `puzzle_invalid` 时显示验证失败并换图，429 表示稍后重试。
+4. 收到 200 和 `puzzleTicket` 时显示验证成功，再把 `puzzleTicket` 与账号、密码一起提交给 `POST /api/auth/login`。凭据与账号绑定，两分钟内可使用一次。密码错误由登录表单单独提示。已接入旧版的客户端仍可在登录请求中直接提交 `puzzle: { challengeId, x }`。
+
+每张图有效两分钟，提交一次即作废。拼图和尝试计数保存在单个 API 实例的内存中，服务重启会清空。
+
 ## Windows 本地启动
 
 需要 Node.js 22.12+ 或 24、npm、Docker Compose 和 global.json 指定的 .NET 10 稳定 SDK。脚本优先使用项目本地的 .dotnet/dotnet.exe，也可使用已安装的匹配版本。
@@ -69,7 +91,7 @@ API 在 `/api/oa/settings/import-batches` 接收文件，`GET /{id}` 读取本�
 .\scripts\dev.ps1
 ```
 
-打开 http://127.0.0.1:5178/ 。Vite 把 /api 转发至 127.0.0.1:5088。本机 PostgreSQL、Redis、RabbitMQ 分别监听 15439、16389、15689 端口，均绑定回环地址。首次启动会在 .local/postgres.env 生成开发库密码，请保留该文件以便重连现有卷。Ctrl+C 停止前后端，数据库可用下述命令单独停止并保留数据。
+打开 http://127.0.0.1:5178/ 。本机只运行一个 OA 后端，端口固定为 5177。网页和移动 H5 的 Vite 均把 /api 转发至 127.0.0.1:5177。本机 PostgreSQL、Redis、RabbitMQ 分别监听 15439、16389、15689 端口，均绑定回环地址。首次启动会在 .local/postgres.env 生成开发库密码，请保留该文件以便重连现有卷。Ctrl+C 停止前后端，数据库可用下述命令单独停止并保留数据。
 
 ```powershell
 docker compose --env-file .local/postgres.env -f infra/compose.yaml stop
@@ -77,7 +99,7 @@ docker compose --env-file .local/postgres.env -f infra/compose.yaml stop
 
 ## 本地试用账号
 
-本地启动时会执行版本化迁移，创建两个独立的试用账号 admin（民商事团队）、lawyer.b（刑事团队）。重复启动保留已有账号及密码。开发密码由 Windows 当前用户加密保存在 .local 中；在项目根目录运行下述命令可将管理员密码复制到剪贴板，在登录页粘贴。将文件名换为 lawyer.b.xml 即可试用乙账号。退出会使同一账号其他已签发的会话一并失效。
+本地启动时会执行版本化迁移，创建两个独立的试用账号 admin（民商事团队）、lawyer.b（刑事团队）。重复启动保留已有账号及密码。开发密码由 Windows 当前用户加密保存在 .local 中；在项目根目录运行下述命令可将管理员密码复制到剪贴板，在登录页粘贴。将文件名换为 lawyer.b.xml 即可试用乙账号。退出本机只注销本机会话。选择退出所有设备或修改密码后，该账号的所有旧会话失效。
 
 ```powershell
 (Import-Clixml .local/admin.xml).GetNetworkCredential().Password | Set-Clipboard
@@ -94,11 +116,13 @@ docker compose --env-file .local/postgres.env -f infra/compose.yaml stop
 - 在「流程配置」新建任一业务流程时，可从「单级审批」或「按金额分级审批」开始。用「设计流程」拖动端口或在属性面板选择目标。人工审批支持多个候选角色、同团队筛选、发起人回避、任一人或全员通过，以及独立的通过和驳回去向。
 - 各业务的「详情」可查看版本、节点规则和流转去向，有生效版本时默认展示生效配置。设计器的「模拟审批路径」以当前账号、所填条件和模拟审批结果计算路径及候选人数。保存草稿后可校验并发布，实际办理记录在业务单据和审批中心查看。
 
-若默认端口已被占用，可运行 `.\scripts\dev.ps1 -ApiPort 5089 -WebPort 5179`，再打开 http://127.0.0.1:5179/。开发脚本按指定端口配置前端代理。
+更新本机后端时先构建，确认原进程退出后再在 5177 启动。开发 API 可保留在 `127.0.0.1:5177`。集成测试使用 `127.0.0.2` 至 `127.0.0.7` 的 5177 端口，并在测试前核对监听进程。若已有进程监听所有网卡的 5177，脚本会中止并报告冲突。
 
-在「系统设置 → 表单设计器」保存字段草稿并发布表单。在流程设置中选择表单版本，再保存、发布流程。「审批中心 → 发起申请」按角色和团队显示可用入口。自定义申请按发布的表单填写，受案申请使用专用单页表单，仍按已发布的受案流程审批。其他支持绑定的单据可使用设计器补充字段。已提交的申请保留流程版本、表单版本和当次填写值，退补后沿用该版本。
+在「系统设置 → 表单设计器」保存字段草稿并发布表单。在流程设置中选择表单版本，再保存、发布流程。「审批中心 → 发起申请」按角色和团队显示可用入口。自定义申请按已发布的设计器表单填写。系统申请只使用内置表单，新申请须匹配已发布流程，缺少适用流程时先保存草稿。已提交的申请保留流程版本、表单版本和当次填写值，退补后沿用该版本。
 
-执行 `.\scripts\test-config.ps1 -Business` 会在隔离数据库中验证旧台账升级、43 个页面的接口、双账号审批、跨模块资金与档案流转、500 行 Excel 导入、并发重试及消息投递。Excel 测试用 Python 3 标准库填写 API 提供的模板。使用 `-BrowserExecutable "C:\Program Files\Google\Chrome\Application\chrome.exe"` 可追加浏览器验收，逐页打开工作台、保存客户、上传 Excel 并刷新核对。
+按本文完成开发环境初始化后，用 PowerShell 7 执行 `pwsh -NoProfile -File ./scripts/test-all.ps1`。脚本构建 Web、H5、微信小程序，运行前后端和文档转换测试，并用 Chrome 验收 52 个页面。默认构建 Docker 镜像，本地已有与源码一致的镜像时可追加 `-UseBuiltImages`。日志和结果写入 `.local/test-runs/<时间>/`。详见[系统测试用例](docs/系统测试用例.md)。
+
+单独执行 `./scripts/test-config.ps1 -Business` 可验证旧台账升级、52 个页面的接口、双账号审批、跨模块资金与档案流转、500 行 Excel 导入、并发重试及消息投递。Excel 测试用 Python 3 标准库填写 API 提供的模板。追加 `-BrowserExecutable "C:\Program Files\Google\Chrome\Application\chrome.exe"` 可逐页打开工作台、保存客户、上传 Excel 并刷新核对。
 
 执行 `.\scripts\test-config.ps1` 可在独立的临时 PostgreSQL 数据库中验证配置权限、范围、草稿和版本，测试结束自动清理该测试库。
 
@@ -108,7 +132,11 @@ node --test tests/health.test.mjs
 node --test tests/auth.test.mjs
 ```
 
-运行中的健康测试通过前端代理访问 API。/api/health/live 反映进程存活；/api/health/ready 执行 PostgreSQL 查询，正常时返回 200，数据库不可达时返回 503。在停止开发库后将 LEXDESK_EXPECT_DB 设置为 offline 可验证这一路径。完成后恢复数据库并清除该环境变量。
+单独执行 `./scripts/test-config.ps1 -System` 可验证登录、受案、公函转换及健康检查。脚本让临时 API 分别使用正常和不可达的数据库地址，验证 `/api/health/live` 保持 200，`/api/health/ready` 分别返回 200 和 503。开发库全程保持运行。
+
+单独执行 `./scripts/test-config.ps1 -Concurrency` 可复测十人并发。测试在独立库创建十个经办账号，分别登录后同时发起操作。日志中每行 `BATCH` 包含发起时间差、完成状态分布、成功数和耗时。末尾还会在 PostgreSQL 中核对签署人、盖章件、付款合计和工作流实例。场景及判定见[流程与十人并发测试报告](docs/流程与十人并发测试报告.md)。
+
+已构建本次版本的 `.local/qa-h5`、`.local/qa-web` 并准备好镜像后，用 `./scripts/test-config.ps1 -Mobile -UseBuiltImages -BrowserExecutable "C:\Program Files\Google\Chrome\Application\chrome.exe"` 单独复测手机流程。Chrome 触屏模式与桌面浏览器分别登录隔离律所，实际上传、提交、审批并检查生成文件。并发日志以 `MOBILE` 开头。详见[手机端流程与并发测试报告](docs/手机端流程与并发测试报告.md)。
 
 设置进程级 LEXDESK_TEST_PASSWORD 后身份测试还会验证真实登录、团队归属及退出后的旧票据。默认账号为 admin，可通过 LEXDESK_TEST_USER 和 LEXDESK_TEST_TEAM 切换用户和预期团队。
 
@@ -139,7 +167,8 @@ React 和 Ant Design Pro 承载页面，画板使用 FormCreate Designer 的 Ant
 1. 在“系统设置 → 角色管理 → 审批角色与成员”分配实际账号。
 2. 打开“系统设置 → 流程配置”，在受案、开函、用章、开票、退押、归档、报销、借阅或日常申请所在行点击“设计流程”。已有业务模板会按原审批顺序、岗位、金额条件和会签规则生成起始图。可拖动节点和连线，设置候选及备选角色、审批方式和适用团队。保存草稿后，点击当前业务的发布按钮。
 3. 从相应业务页面提交单据。团队专用流程优先于全所流程。首次发布图形版本前，已有模板继续办理，新提交的单据从发布时起使用匹配的流程。补正后重新提交会创建新的引擎实例，沿用原版本。候选人在进入节点时确定，实际办理时再次校验角色、账号状态、团队和受案回避条件。
-4. 经办人在“审批中心 → 待我审批”办理。案件详情和任务详情均显示流程版本、当前节点、待办人和实际经过的节点。“办理记录”显示操作者、时间、操作和办理意见。
+4. 经办人在“审批中心 → 待我审批”办理。Web 和手机端的“流程记录”只展示当前申请的审批过程，可查看提交和重提轮次、审批意见、当前节点及待审核人。
+5. 在“案件时间线”查看有权访问的审批及业务事项，点击节点可打开对应详情。例如，首函押金核验属于开函审批，实际收押和签发各自记录在案件时间线上。要查新建、保存和修改记录，在“办理历程”右侧选择“表单操作”。
 
 在 PostgreSQL 中，`wf_node`、`wf_edge`、`wf_node_role` 保留各发布版本的设计。以下查询覆盖全部九类业务，分别查看实例、实际执行路径和人工办理记录。退补重提后可按 `instance_id` 区分同一受案的多次提交。
 

@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { weekOf, shortDay } from '../../desk'
+import { computed, ref } from 'vue'
+import type { Row,Store } from '../../business'
+import type { Command } from '../../../../web/src/domain/workspace'
+import { allowed, get, of, canSee } from '../../../../web/src/domain/model'
+import { projectMembers } from '../../../../web/src/domain/projects'
+const props=defineProps<{s:Store;person:Row;today:string;busy:boolean;write:(module:string,command:Command)=>Promise<boolean>}>()
+const tasks=computed(()=>of(props.s,'projectWork').filter(r=>{
+  const project=get(props.s,r.data.projectId)
+  return project && canSee(props.s,props.person,project) && projectMembers(project).includes(props.person.id) && project.status==='进行中' &&
+    r.status!=='已取消' && [r.data.reviewer,r.data.assignee].includes(props.person.id)
+}))
+const canWrite=computed(()=>['projects','projectTasks'].some(k=>allowed(props.s,props.person,k,'编辑')))
+const rows=computed(()=>of(props.s,'projectTimes').filter(r=>r.owner===props.person.id).sort((a,b)=>b.data.worked.localeCompare(a.data.worked)))
+const editing=ref(false)
+defineExpose({back:()=>{ if(!editing.value)return false; editing.value=false;return true }})
+const week=computed(()=>weekOf(props.today).map(d=>({...d,total:rows.value.reduce((sum,r)=>r.data.worked===d.date?sum+Number(r.data.hours||0):sum,0)})))
+const sum=computed(()=>Number(week.value.reduce((sum,d)=>sum+d.total,0).toFixed(2)))
+const max=computed(()=>Math.max(1,...week.value.map(d=>d.total)))
+const taskId=ref(''),worked=ref(props.today),hours=ref(''),content=ref(''),feedback=ref('')
+const task=computed(()=>tasks.value.find(r=>r.id===taskId.value))
+async function save(){
+  if(!task.value || props.busy)return
+  if(!/^\d{1,2}(\.\d{1,2})?$/.test(hours.value) || +hours.value<=0 || +hours.value>24 || !content.value.trim()){feedback.value='请输入有效工时（最多 24 小时）和工作内容';return}
+  if(await props.write('projects',{type:'project',id:task.value.data.projectId,action:'登记工时',values:{taskId:task.value.id,worked:worked.value,hours:hours.value,content:content.value.trim()}})){
+    hours.value='';content.value='';feedback.value='';editing.value=false;uni.showToast({title:'工时已登记'})
+  }
+}
+</script>
+<template>
+  <view v-if="editing" class="form-panel has-footer">
+    <text class="card-title">登记工时</text><text class="field-label">项目任务</text>
+    <picker :range="tasks.map(r=>r.title)" @change="taskId=tasks[Number($event.detail.value)].id"><view class="input">{{ task?.title || '选择项目任务' }}</view></picker>
+    <text class="field-label">工作日期</text><picker mode="date" :value="worked" :end="today" @change="worked=String($event.detail.value)"><view class="input">{{ worked }}</view></picker>
+    <text class="field-label">工时（小时）</text><input class="input" type="digit" v-model="hours"/>
+    <text class="field-label">工作内容</text><textarea class="input textarea" v-model="content" maxlength="1000"/>
+    <text v-if="feedback" class="error-banner">{{ feedback }}</text>
+    <view class="button-row sticky-footer"><button class="secondary" @tap="editing=false">返回</button><button class="primary" :disabled="busy || !task" @tap="save">保存工时</button></view>
+  </view>
+  <view v-else class="hours-ledger has-footer">
+    <text class="meta">{{ shortDay(week[0].date) }} – {{ shortDay(week[6].date) }}</text>
+    <text class="hours-sum">{{ sum }} h</text>
+    <view class="oa-row hours-bars">
+      <view v-for="d in week" :key="d.date" class="row-spacer" :aria-label="d.date+' '+d.total+' 小时'">
+        <view class="hours-bar"><view :class="d.date===today?'today-fill':'hours-fill'" :style="{height:(d.total/max*100)+'%'}"></view></view>
+        <text class="meta">{{ d.weekday }}</text>
+      </view>
+    </view>
+    <text class="desk-section-title oa-row">工时明细</text>
+    <view v-for="r in rows" :key="r.id" class="ledger-row">
+      <view class="oa-row"><text class="row-spacer">{{ r.title }}</text><text>{{ r.data.hours }} h</text></view>
+      <text class="meta">{{ r.data.worked }}　/　{{ r.data.content }}</text>
+    </view>
+    <view v-if="!rows.length" class="empty">暂无工时记录</view>
+    <view v-if="canWrite && tasks.length" class="button-row sticky-footer"><button class="primary" @tap="editing=true">登记工时</button></view>
+    <text v-else class="meta">当前没有可登记工时的项目任务</text>
+  </view>
+</template>

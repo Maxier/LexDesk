@@ -21,7 +21,7 @@ export default function FlowProperties({ node, roles, targets, connections, edit
     .map(r => ({ value: r.id, label: r.name + (r.enabled === false ? '（已停用）' : '') }))
   const options = [...roleOptions, ...selectedRoles.filter(id => !roles.some(r => id === r.id))
     .map(id => ({ value: id, label: '不可用的角色' }))]
-  const field = data.field === 'caseType' ? 'caseType' : 'amount'
+  const field = data.field ?? 'amount'
   const branches = outgoing(data)
   return <Form layout="vertical" disabled={!editable} requiredMark={false} className="property-form">
     <Form.Item label="节点名称" htmlFor="flow-node-name">
@@ -33,7 +33,8 @@ export default function FlowProperties({ node, roles, targets, connections, edit
           value={selectedRoles} options={options} optionFilterProp="label" onChange={roleIds => onChange({ roleId: null, roleIds })}/>
       </Form.Item>
       <div className="property-pair">
-        <Form.Item label="候选人范围" htmlFor="flow-candidate-scope">
+        <Form.Item label="候选人范围" htmlFor="flow-candidate-scope"
+          tooltip="本所候选人从全所具有所选角色的人中选取。同团队只从这张申请所属团队中选取，备选角色也遵守此范围。">
           <Select id="flow-candidate-scope" value={data.candidateScope ?? 'firm'} options={[
             { value: 'firm', label: '本所候选人' }, { value: 'team', label: '与发起人同团队' },
           ]} onChange={candidateScope => onChange({ candidateScope })}/>
@@ -58,17 +59,20 @@ export default function FlowProperties({ node, roles, targets, connections, edit
     </>}
     {data.kind === 'condition' && <>
       <Form.Item label="判断字段" htmlFor="flow-condition-field">
-        <Select<'amount' | 'caseType'> id="flow-condition-field" value={field} options={[
+        <Select<keyof typeof operators> id="flow-condition-field" value={field} options={[
           { value: 'amount', label: '金额' }, { value: 'caseType', label: '单据类型' },
+          {value:'letterStage',label:'开函阶段（仅开函）'}, {value:'letterDeposit',label:'首函押金（仅开函）'},
         ]} onChange={next => onChange({ field: next, operator: next === 'amount' ? 'gte' : 'eq', value: '' })}/>
       </Form.Item>
       <Form.Item label="比较方式" htmlFor="flow-condition-operator">
         <Select id="flow-condition-operator" value={data.operator ?? (field === 'amount' ? 'gte' : 'eq')}
           options={operators[field]} onChange={operator => onChange({ operator })}/>
       </Form.Item>
-      <Form.Item label={field === 'amount' ? '金额（元）' : '单据类型名称'} htmlFor="flow-condition-value">
-        <Input id="flow-condition-value" inputMode={field === 'amount' ? 'decimal' : 'text'} maxLength={100}
-          value={data.value ?? ''} onChange={e => onChange({ value: e.target.value })}/>
+      <Form.Item label={({amount:'金额（元）',caseType:'单据类型',letterStage:'开函阶段',letterDeposit:'首函押金'}[field])} htmlFor="flow-condition-value">
+        {field==='letterStage'||field==='letterDeposit' ? <Select id="flow-condition-value" value={data.value || undefined}
+          options={(field==='letterStage'?['首函','续函','特殊开函']:['待核押','已交','免交']).map(value=>({value,label:value}))}
+          onChange={value=>onChange({value})}/> : <Input id="flow-condition-value" inputMode={field === 'amount' ? 'decimal' : 'text'} maxLength={100}
+          value={data.value ?? ''} onChange={e => onChange({ value: e.target.value })}/>}
       </Form.Item>
     </>}
     {branches.length > 0 && <div className="property-routing">

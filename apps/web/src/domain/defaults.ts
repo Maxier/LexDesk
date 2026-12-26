@@ -1,5 +1,6 @@
 import { actions, groups, join, pages, type Data } from './catalog'
 import { day } from './format'
+import { opinionReviewer, opinionRole } from './opinion'
 export const homePages = [
   'home',
   'messages',
@@ -33,11 +34,13 @@ export const intakeRules = [
 ]
 export function installDefaults(
   add: (kind: string, id: string, title: string, status: string, data: Data) => void,
+  demo=false,
 ) {
   const groupPages = (ids: string[]) =>
     groups.filter((g) => ids.includes(g.id)).flatMap((g) => g.pages.map((p) => p.key))
   const lawyer = [
     ...homePages,
+    'lawyerAnalytics',
     ...groupPages(['cases', 'projects', 'clients', 'letters', 'archives']).filter(key => key !== 'sealLibrary'),
     'contracts',
     'invoices',
@@ -50,19 +53,20 @@ export function installDefaults(
   const roles: [string, string, string[], string[], string][] = [
     ['director', '主任', Object.keys(pages), actions, '全所'],
     ['lawyer', '承办律师', lawyer, ['编辑'], '本人'],
+    [opinionRole, opinionReviewer, ['home','messages','pending','handled','opinions'], ['审批'], '本人'],
     ['reviewer', '受案审查员', [...lawyer, 'exceptions'], ['编辑', '审批'], '所在团队'],
-    ['lead', '团队负责人', lawyer, ['编辑', '审批', '导出'], '所在团队'],
+    ['lead', '团队负责人', [...lawyer, 'firmAnalytics'], ['编辑', '审批', '导出'], '所在团队'],
     [
       'finance',
       '财务经办',
-      [...homePages, ...groupPages(['finance', 'reports']), 'cases', 'archived'],
+      [...homePages, ...groupPages(['finance']), 'business', 'financial', 'cases', 'archived','archives','advisers'],
       ['编辑', '审批', '导出'],
       '全所',
     ],
     [
       'admin',
       '行政经办',
-      [...homePages, ...groupPages(['letters', 'office']), 'cases', 'clients'],
+      [...homePages, ...groupPages(['letters', 'office']), 'cases', 'clients','archives'],
       ['编辑', '审批'],
       '全所',
     ],
@@ -76,8 +80,8 @@ export function installDefaults(
     [
       'system',
       '系统管理员',
-      [...homePages, ...groupPages(['settings']), 'exceptions'],
-      ['编辑', '配置'],
+      [...homePages, ...groupPages(['settings']), 'exceptions','deposits'],
+      ['编辑', '配置','导出'],
       '全所',
     ],
     ['assistant', '律师助理', [...homePages, 'cases', 'projects', 'projectTasks', 'projectStats', 'intake', 'files', 'clients'], ['编辑'], '本人'],
@@ -93,6 +97,10 @@ export function installDefaults(
         )
           readOnly[key] = ops.filter((a) => a !== '编辑')
       }
+    if (id==='finance') readOnly.advisers=[]
+    if (id==='system') {
+      for (const key of menus) readOnly[key]=key==='deposits'? ['导出'] : (readOnly[key] || ops).filter(a=>a!=='导出')
+    }
     add('roles', id, title, '启用', {
       menus: join(menus),
       actions: join(ops),
@@ -103,18 +111,26 @@ export function installDefaults(
   }
   for (const [id,type,applies,value] of intakeRules)
     add('rules',id,applies+' · '+type,'已生效',{type,applies,value,version:'1',effective:'2000-01-01'})
+  if (!demo) {
+    add('rules','rule5','归档材料规则','已生效',{type:'归档材料',value:'委托合同、办结报告',version:'1',effective:day(),applies:'全所'})
+    return
+  }
   const flowList = [
     ['受案', 'reviewer', 'reviewer'],
     ['开函', 'admin', ''],
     ['用章', 'admin', ''],
     ['开票', 'finance', ''],
     ['退押', 'finance', ''],
-    ['归档', 'archivist', ''],
+    ['归档', 'admin', ''],
     ['报销', 'lead', 'finance'],
     ['借阅', 'archivist', ''],
     ['日常申请', 'lead', ''],
+    ['解除合同', 'finance', 'director'],
+    ['合同审查意见书', opinionRole, ''],
   ]
-  for (const [i, [process, reviewer, nextRole]] of flowList.entries())
+  for (const [i, [process, reviewer, nextRole]] of flowList.entries()) {
+    // 保留既有流程编号，历史退押单可继续办理。
+    if (process === '退押') continue
     add('flows', 'flow' + i, process + '审批流程', '已发布', {
       process,
       reviewer,
@@ -127,6 +143,7 @@ export function installDefaults(
       withdraw: '是',
       version: '1',
     })
+  }
   for (const [i, [type, value]] of [
     ['案号', '明律'],
     ['收费标准', '试点收费指引 V1'],
@@ -134,6 +151,7 @@ export function installDefaults(
     ['文书模板', '兹指派本所承办律师办理相关委托事项。'],
     ['首函押金', '500'],
     ['归档材料', '委托合同、办结报告'],
+    ['档号','明档'],
   ].entries())
     add('rules', 'rule' + i, type + '规则', '已生效', {
       type,

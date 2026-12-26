@@ -1,9 +1,13 @@
 import { groups, list, join, specs, type Data, type Row, type Store } from './catalog'
 import {
+  beginCommand,
+  pageScope,
   access,
   allowed,
+  assignableTeams,
   caseMoney,
   canOperate,
+  candidates,
   confirmParty,
   canSee,
   check,
@@ -22,24 +26,32 @@ import {
 import { examineConflicts, readReview, reviewEvidence, visibleReview } from './conflictReview'
 import { buttons, markRead, noticeRows } from './operations'
 import { installDefaults, intakeRules } from './defaults'
-import { day } from './format'
+import { amountOf, day } from './format'
+import { depositState } from './model'
 import { columnsFor, contractSummary, display, fieldName, filterLedger, ledgerRows, valueOf } from './ledger'
 import { label } from './model'
 import { aliases, pages, processNames } from './catalog'
 import { reportLines, reportGroup } from './reports'
+import { analytics } from './analytics'
 import { auditRows } from './model'
 
+import { mergeEdit } from './editBase'
+import { intakeFiles } from './intakeForm'
+import { privateDraft } from './model'
 import { bindBusinessAnswers, launchApplication, visibleLaunches, type FormInput } from './applicationForm'
 
 import { distribute } from './distributions'
+import { formField, saveDictionary } from './dictionaries'
+import { reconcileRoleSelection } from './roleMembership'
 import { projectCommand, projectKinds, projectMembers, projectSummary } from './projects'
 
 export type Command = {
-  type: 'save' | 'action' | 'check' | 'read' | 'import' | 'launch' | 'project' | 'party' | 'distribute'
+  type: 'save' | 'action' | 'check' | 'read' | 'import' | 'launch' | 'project' | 'party' | 'distribute' | 'dictionary'
   kind?: string
   id?: string
   action?: string
   values?: Data
+  original?: Data
   send?: boolean
   form?: FormInput
   lines?: Data[]
@@ -104,7 +116,8 @@ export function hydrate(s: Store, directory: Directory) {
     const assigned = of(s, 'roles')
       .filter((r) => list(r.data.assignedMembers).includes(m.id))
       .map((r) => r.id)
-    p.data.roles = join([...list(m.grants), ...assigned])
+    const grants = list(m.grants).filter(id => !list(get(s, id)?.data.excludedMembers).includes(m.id))
+    p.data.roles = join([...grants, ...assigned])
   }
   for (const unit of of(s, 'departments'))
     unit.data.members = join(
@@ -155,6 +168,7 @@ function actor(s: Store, id: string) {
   return p
 }
 export function recordConflictCheck(s: Store, p: Row, input: Data) {
+  const source = get(s,input.source)
   const probe = row('intake',input.source || '', '', '', {client:input.client,opponent:input.opponent || '',
     defendant:input.defendant || '',counterparty:input.counterparty || ''})
   const trace = examineConflicts(s,probe)
@@ -162,19 +176,19 @@ export function recordConflictCheck(s: Store, p: Row, input: Data) {
   return insert(s,'checks',input.client + ' · 受案预检',evidence.length ? '需复核' : '未命中',p,{
     ...probe.data, source:input.source || '', searchKey:input.searchKey || '',
     evidence:evidence.join('。'), reviewTrace:JSON.stringify(trace),
-  })
+  },'',source?.team || '')
 }
 
 export function visibleCheck(s: Store, p: Row, r: Row): Row {
   const auth = access(s,p)
-  const reviewer = auth.ops.has('审批')
+  const reviewer = allowed(s,p,'conflicts','审批') && canSee(s,p,r)
   const visible = (id:string) => {
     const ref = get(s,id)
     return !!ref && pageFor(s,p,ref,auth.menus) && canSee(s,p,ref)
   }
   const trace = readReview(r.data.reviewTrace)
   if (trace) {
-    const scrubbed = visibleReview(trace,reviewer,reviewer && auth.all,visible)
+    const scrubbed = visibleReview(trace,reviewer,reviewer && pageScope(s,p,'conflicts','审批').all,visible)
     return {...r,data:{...r.data,reviewTrace:JSON.stringify(scrubbed),evidence:reviewEvidence(scrubbed).join('。')}}
   }
   // Old records only contain free-text evidence. Recheck referenced records before disclosure.
@@ -186,6 +200,27 @@ export function visibleCheck(s: Store, p: Row, r: Row): Row {
   }).join('。') : ''
   return {...r,data:{...r.data,evidence}}
 }
+// A decision author may see the round they handled. It does not make them
+// a reviewer of subsequent submissions, including the interval before the worker runs.
+function pastDecision(task: Row, p: Row, source?: Row): Row | undefined {
+  const history = task.history
+  let last = history.length - 1
+  while (last >= 0 && !(history[last].actor === p.id &&
+    ['通过','退补','拒绝','改派'].includes(history[last].action))) last--
+  let start = last
+  while (start >= 0 && !['提交','补正重提'].includes(history[start].action)) start--
+  const anotherRound = history.slice(last+1).some(h=>['提交','补正重提'].includes(h.action)) ||
+    (source?.data.instanceId && source.data.instanceId!==task.data.instanceId)
+  if (start >= 0 && !anotherRound && !['已撤回','待补正','草稿','流转中'].includes(task.status)) return
+  const snapshot = history[start]?.snapshot
+  const title = typeof snapshot?.title==='string' ? snapshot.title : task.data.process || '审批记录'
+  return {
+    id:task.id, kind:'tasks', owner:task.owner, title, date:task.date, team:'', caseId:'',
+    status:'已办理', data:{process:task.data.process || '', historical:'1'},
+    history:last < 0 ? [] : history.slice(start < 0 ? last : start,last+1),
+  }
+}
+
 export function view(s: Store, id: string, delivered: string[]) {
   const p = actor(s, id),
     a = access(s, p),
@@ -195,10 +230,10 @@ export function view(s: Store, id: string, delivered: string[]) {
   const visibleFlows = new Set(launches.filter(d=>d.business==='自定义申请').map(d=>'custom:'+d.flowId))
   const flowRoutes = (s.flowRoutes || []).filter(route=> {
     if (a.menus.has('flows')) return true
-    if (route.business==='项目审批') return a.menus.has('projects') && (!route.team || a.all || teamIds.includes(route.team))
+    if (route.business==='项目审批') return a.menus.has('projects') && (!route.team || pageScope(s,p,'projects','编辑').all || teamIds.includes(route.team))
     if (route.business.startsWith('custom:')) return visibleFlows.has(route.business)
-    return (!route.team || a.all || teamIds.includes(route.team)) &&
-      Object.entries(processNames).some(([key,business])=>business===route.business && a.menus.has(key))
+    return Object.entries(processNames).some(([key,business])=>business===route.business && a.menus.has(key) &&
+      (!route.team || teamIds.includes(route.team) || pageScope(s,p,key,'编辑').all))
   })
   if (a.menus.size === 1 && !a.menus.has('directory'))
     return { ...s, launches, flowRoutes, rows: [p, ...of(s, 'roles').filter((r) => list(p.data.roles).includes(r.id))] }
@@ -210,10 +245,27 @@ export function view(s: Store, id: string, delivered: string[]) {
       })
       .map((r) => r.id),
   )
-  const scopedTasks = of(s, 'tasks').filter(
-    (r) => pageFor(s, p, r, a.menus) && (canSee(s, p, r) || exceptions.has(r.id)),
-  )
-  const sources = new Set(scopedTasks.map((r) => r.data.source))
+  const scopedTasks = new Map<string,Row>()
+  const sources = new Set<string>()
+  for (const task of of(s,'tasks')) {
+    const exception = exceptions.has(task.id)
+    if (!pageFor(s,p,task,a.menus) || !(exception || canSee(s,p,task))) continue
+    if (task.owner!==id && !exception &&
+        !(task.status==='审批中' && candidates(s,task).some(user=>user.id===id))) {
+      const past = pastDecision(task,p,get(s,task.data.source))
+      if (past) {
+        if (past.history.length) scopedTasks.set(task.id,past)
+        continue
+      }
+    }
+    scopedTasks.set(task.id,task)
+    sources.add(task.data.source)
+  }
+  // 早期的解除流程只记录解除单。用已办结的同案、同合同记录还原状态，不改写历史合同和金额。
+  const endedContracts = new Set(of(s,'closing')
+    .filter(r=>r.status==='已办结' && r.data.type==='解除委托' && r.caseId && r.data.contract &&
+      get(s,r.data.contract)?.caseId===r.caseId)
+    .map(r=>r.data.contract))
   const reviewVersions = new Set([...sources].map(id=>get(s,id)).filter(r=>r?.kind==='office').map(r=>r!.data.reviewVersion).filter(Boolean))
   return {
     ...s,
@@ -221,6 +273,21 @@ export function view(s: Store, id: string, delivered: string[]) {
     flowRoutes,
     rows: s.rows.flatMap((r) => {
       if (r.status==='已删除') return []
+      if (r.kind==='contracts' && r.status==='履行中' && endedContracts.has(r.id))
+        r = {...r, status:'已解除'}
+      // Older rows stored a failed attempt's reason and date in the payment fields.
+      if (r.status==='付款待核' && ['expenses','shares','deposits'].includes(r.kind)) {
+        const data = {...r.data}
+        data.paymentFailure ||= data.voucher || ''
+        delete data.voucher
+        delete data.paidDay
+        r = {...r,data}
+      }
+      if (r.kind === 'dictionaries') {
+        if (a.menus.has('dictionaries')) return [r]
+        const items = JSON.parse(r.data.items).filter((i: {enabled: boolean}) => i.enabled)
+        return [{ ...r, owner: '', history: [], data: { code: r.data.code, items: JSON.stringify(items) } }]
+      }
       if (r.kind === 'people' && r.id !== id && !a.menus.has('people'))
         return [
           {
@@ -235,7 +302,7 @@ export function view(s: Store, id: string, delivered: string[]) {
           },
         ]
       if (r.kind === 'roles' && !a.menus.has('roles'))
-        return [{ ...r, history: [], data: { ...r.data, members: '', assignedMembers: '' } }]
+        return [{ ...r, history: [], data: { ...r.data, members: '', assignedMembers: '', excludedMembers: '' } }]
       if (['roles', 'people', 'departments', 'rules', 'flows'].includes(r.kind)) {
         if (r.kind === 'rules' && !a.menus.has('rules') && !['已生效', '历史版本'].includes(r.status))
           return []
@@ -250,11 +317,16 @@ export function view(s: Store, id: string, delivered: string[]) {
         return [visibleCheck(s,p,r)]
       }
       if (r.kind === 'events' && !inbox.has(r.id)) return []
-      if (r.kind === 'intake' && sources.has(r.id) && issues(s, r).length)
+      if (privateDraft(r) && r.owner!==p.id) return []
+      if (r.kind === 'intake' && r.data.materials && !('contractFiles' in r.data))
+        r = { ...r, data: { ...r.data, ...intakeFiles(r.data) } }
+      if (['intake','opinions','seals','letters'].includes(r.kind) && sources.has(r.id) && issues(s, r).length)
         return [{ ...r, data: { ...r.data, conflictFlag: '需复核' } }]
-      if (r.kind==='tasks' && r.data.replacementUsers !== undefined &&
-          !(exceptions.has(r.id) && allowed(s,p,'exceptions','编辑'))) {
-        if (!scopedTasks.includes(r)) return []
+      if (r.kind==='tasks') {
+        const task = scopedTasks.get(r.id)
+        if (!task) return []
+        if (task !== r || r.data.replacementUsers === undefined ||
+            (exceptions.has(r.id) && allowed(s,p,'exceptions','编辑'))) return [task]
         const data = {...r.data}
         delete data.replacementUsers
         delete data.pendingSeats
@@ -276,17 +348,32 @@ const refs: Record<string, string> = {
   teams: 'departments',
   teamsMulti: 'departments',
   case: 'intake',
+  adviser: 'advisers',
   contract: 'contracts',
   letter: 'letters',
   client: 'clients',
 }
 function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordId?: string) {
+  if (kind === 'intake' && 'materials' in v) throw Error('请重新打开受案申请，在「合同上传」中单独上传合同附件')
   if (id && kind === 'office') check(!get(s,id)?.data.projectId,'请在项目详情办理此审批')
   if (kind === 'departments') check(p.data.accountManager === '是', '需要人员与组织管理权限')
   const spec = Object.hasOwn(specs, kind) && specs[kind]
   if (!spec || kind === 'people') throw Error('请通过对应的管理页面办理')
   check(!id || get(s, id)?.kind === kind, '记录不存在或类型不符')
-  if (v.team && !access(s, p).all) check(list(p.data.teams).includes(v.team), '团队超出当前授权范围')
+  if (v.team) check(assignableTeams(s, p,kind).some(team => team.id === v.team), '团队超出当前授权范围，请重新选择所属团队')
+  let mapPoint: Data = {}
+  if (kind === 'calendar') {
+    const { latitude, longitude, ...values } = v
+    v = values
+    if (latitude !== undefined || longitude !== undefined) {
+      const valid = (value: string, bound: number) => typeof value === 'string' &&
+        /^-?\d{1,3}(?:\.\d{1,16})?$/.test(value) && Math.abs(Number(value)) <= bound
+      check(v.place?.trim() && valid(latitude,90) && valid(longitude,180), '日程地点或地图坐标无效')
+      mapPoint = {latitude, longitude, mapPlace:v.place}
+    } else if (id && get(s,id)?.data.place !== v.place) {
+      mapPoint = {latitude:'',longitude:'',mapPlace:''}
+    }
+  }
   const fields = new Map(spec.fields.map((f) => [f.key, f]))
   for (const [key, value] of Object.entries(v)) {
     const f = fields.get(key)
@@ -323,7 +410,7 @@ function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordI
       check(/^\d{1,12}(?:\.\d{1,2})?$/.test(value), '金额必须是非负数，最多两位小数')
     if (['ratio', 'tax', 'rate'].includes(key))
       check(Number(value) >= 0 && Number(value) <= 100, '比例应在 0 至 100 之间')
-    if (f.options) check(f.options.includes(value), '选项无效：' + f.label)
+    if (f.options) check(formField(s,kind,f).options!.includes(value) || (!!id && get(s,id)?.data[key]===value), '选项已变更，请重新选择' + f.label)
     if (['number', 'money'].includes(f.type || ''))
       check(Number.isFinite(Number(value)) && Math.abs(Number(value)) < 1e12, '数值超出范围')
     if (f.type && refs[f.type])
@@ -337,7 +424,7 @@ function writeForm(s: Store, p: Row, kind: string, v: Data, id?: string, recordI
   if (kind === 'imports')
     check(!of(s,'imports').some(r => r.id !== id && r.status !== '已删除' && r.data.type === v.type &&
       r.data.oldNo === v.oldNo), '该类型的原台账编号已经存在')
-  return save(s, p, kind, v, id, recordId)
+  return save(s, p, kind, { ...v,...mapPoint }, id, recordId)
 }
 export function sealLibraryAccess(s: Store, user: string, write: boolean) {
   const p = actor(s,user)
@@ -346,18 +433,26 @@ export function sealLibraryAccess(s: Store, user: string, write: boolean) {
 }
 export function sealOriginal(s: Store, user: string, id: string) {
   const p = actor(s,user), r = get(s,id)
-  check(r?.kind === 'seals' && canSee(s,p,r!) && allowed(s,p,'seals','编辑') && canOperate(s,p,'admin'), '无权用印')
+  check(r && ['seals','letters'].includes(r.kind) && canSee(s,p,r) && allowed(s,p,r.kind,'编辑') && canOperate(s,p,'admin'), '无权用印')
   check(r!.status === '待签发' && r!.data.sealMode === '图片盖章', '合同尚未批准或已完成用印')
   return { materials:r!.data.materials, category:r!.data.seal || '' }
 }
+export function opinionAccess(s:Store, user:string) {
+  check(allowed(s,actor(s,user),'opinions','编辑'), '无权申请合同审查意见书')
+  return true
+}
 export function execute(s: Store, id: string, module: string, c: Command, recordId?: string) {
   liveIntakeStores.add(s)
+  if(recordId) beginCommand(s,recordId)
   const p = actor(s, id),
     v = c.values || {},
     r = get(s, c.id || '')
   const pages = groups.find((g) => g.id === module)?.pages.map((q) => q.key) || []
   const menu = (key: string) => pages.includes(key) && access(s, p).menus.has(key)
-  if (c.type === 'distribute') {
+  if (c.type === 'dictionary') {
+    check(menu('dictionaries'), '无权维护字典')
+    saveDictionary(s, p, v, c.action === '新增字典')
+  } else if (c.type === 'distribute') {
     check(menu('shares'),'没有分配权限')
     distribute(s,p,v,c.lines || [])
   } else if (c.type === 'party') {
@@ -373,21 +468,27 @@ export function execute(s: Store, id: string, module: string, c: Command, record
     const kind = c.kind || ''
     check(menu(kind), '没有此模块的权限')
     check(kind !== 'flows' || (v.process || r?.data.process) !== '受案', '请从受案审批设计维护受案流程')
-    const result = writeForm(s, p, kind, v, c.id, kind === 'departments' ? recordId : undefined)
-    if (kind === 'roles')
-      result.data.assignedMembers = join(
-        list(v.members).filter((person) => !list(get(s, person)?.data.accountRoles).includes(result.id)),
-      )
-    bindBusinessAnswers(s,result,c.form,!!c.send)
-    if (c.send) submit(s, p, result)
+    if (c.id) check(r && r.kind===kind && canSee(s,p,r,'编辑') && allowed(s,p,kind,'编辑'),'无权编辑该记录')
+    const result = writeForm(s, p, kind, r ? mergeEdit(r,v,c.original) : v, c.id, kind === 'departments' ? recordId : undefined)
+    if (kind === 'roles' && v.members !== undefined) {
+      const defaults = of(s, 'people').filter(person => list(person.data.accountRoles).includes(result.id)).map(person => person.id)
+      const next = reconcileRoleSelection(list(v.members), list(result.data.assignedMembers), defaults, list(result.data.excludedMembers))
+      result.data.assignedMembers = join(next.direct)
+      result.data.excludedMembers = join(next.excluded)
+    }
+    // Older mobile clients send every office entry for approval, including work logs.
+    const send = !!c.send && !(kind === 'office' && result.data.type === '工作日志')
+    bindBusinessAnswers(s,result,c.form,send)
+    if (send) submit(s, p, result)
   } else if (c.type === 'action') {
     if (!r) throw Error('记录不存在')
+    check(r.kind !== 'dictionaries', '请通过字典管理维护选项')
     const action = c.action || ''
     check(r.kind !== 'office' || !r.data.projectId || action==='撤回','请在项目详情办理此审批')
     const deposit =
-      ['登记收押', '登记减免','收取归档保证金'].includes(action) &&
+      ['登记收押', '登记减免','收取归档保证金','结清历史押金'].includes(action) &&
       menu('deposits') &&
-      r.kind === 'intake' &&
+      r.kind === 'intake' && canSee(s,p,r,'编辑','deposits') &&
       canOperate(s, p, 'finance')
     if (r.kind === 'tasks' && !canSee(s, p, r)) {
       const source = get(s, r.data.source)
@@ -401,6 +502,11 @@ export function execute(s: Store, id: string, module: string, c: Command, record
             projected(s, p, pg).some((x) => x.id === r.id))) &&
         buttons(s, p, r, pg).includes(action),
     )
+    if (action==='确认阅读' && r.kind==='notices') {
+      check(permits && canSee(s,p,r),'无权阅读该公告')
+      const ids=of(s,'events').filter(event=>event.data.source===r.id && canSee(s,p,event)).map(event=>event.id)
+      return {...s,personalReads:[r.id,...ids]}
+    }
     const specialDelete = action === '删除' && ((r.kind === 'checks' && menu('conflicts')) || (r.kind === 'applications' && menu('launch')))
     check(deposit || permits || specialDelete, '当前记录不允许此操作')
     check(r.kind !== 'people', '请从人员管理修改账号')
@@ -434,7 +540,13 @@ export function execute(s: Store, id: string, module: string, c: Command, record
     recordConflictCheck(s,p,v)
   } else if (c.type === 'read') {
     check(menu('messages'), '无消息权限')
-    for (const n of noticeRows(s, p)) if (!c.id || c.id === n.id) markRead(s, p, n)
+    const reads = new Set<string>()
+    for (const n of noticeRows(s,p)) if (!c.id || c.id===n.id) {
+      reads.add(n.id)
+      if (n.kind==='events' && get(s,n.data.source)?.kind==='notices') reads.add(n.data.source)
+      markRead(s,p,n)
+    }
+    return {...s, personalReads:[...reads]}
   } else if (c.type === 'import') {
     check(menu('imports') && allowed(s, p, 'imports', '配置') && allowed(s, p, 'imports', '编辑'), '无权导入台账')
     check(c.lines?.length && c.lines.length <= 500, '请提供 1 至 500 行台账')
@@ -457,14 +569,20 @@ export function execute(s: Store, id: string, module: string, c: Command, record
 
 function importNumbers(s: Store) {
   const historical: Record<string, [string, string]> = {
-    intake: ['案件', 'caseNo'], contracts: ['合同', 'oldNo'], letters: ['公函', 'issuedNo'], archives: ['档案', 'archiveNo'],
+    intake: ['案件', 'caseNo'], contracts: ['合同', 'oldNo'], letters: ['公函', 'issuedNo'], seals:['用印','issuedNo'], archives: ['档案', 'archiveNo'],
   }
   return s.rows.flatMap((r) => {
-    if (r.status === '已删除') return []
+    if (r.status === '已删除') return r.kind === 'intake' && r.data.intakeNo ? ['案件\t' + r.data.intakeNo] : []
     if (r.kind === 'imports') return [r.data.type + '\t' + r.data.oldNo]
     const target = historical[r.kind]
-    return target ? [r.data.oldNo, r.data[target[1]]].filter(Boolean).map((no) => target[0] + '\t' + no) : []
+    return target ? [...new Set([r.data.oldNo, r.data.intakeNo, r.data[target[1]]].filter(Boolean))].map((no) => target[0] + '\t' + no) : []
   })
+}
+
+export function ledgerScope(s:Store,id:string,module:string,page:string) {
+  const p=actor(s,id)
+  check(groups.some(g=>g.id===module && g.pages.some(pg=>pg.key===page)) && access(s,p).menus.has(page),'无权访问此页面')
+  return {...pageScope(s,p,page),teams:list(p.data.teams)}
 }
 
 export function query(source: Store, id: string, module: string, q: Data, delivered: string[], configAudit?: Row[]) {
@@ -482,9 +600,19 @@ export function query(source: Store, id: string, module: string, q: Data, delive
     check(allowed(s, p, page, '编辑') && allowed(s, p, page, '配置'), '无权导入台账')
     return {
       occupied: importNumbers(s),
+      ...(q.caseDirectory === 'yes' ? {
+        lawyers: Object.fromEntries(of(s,'people').filter(user => user.status === '启用')
+          .map(user => [user.data.account,user.id])),
+        teams: Object.fromEntries(assignableTeams(s,p).map(team => [team.title,team.id])),
+      } : {}),
       cases: of(s, 'intake').filter((r) => r.data.caseNo && canSee(s, p, r))
         .map((r) => ({ id: r.id, number: r.data.caseNo })),
     }
+  }
+  if (page === 'firmAnalytics' || page === 'lawyerAnalytics') {
+    check(!q.intent, '请通过统计分析页面查看数据')
+    check(!q.months || ['3', '6', '12'].includes(q.months), '请选择有效的统计期间')
+    return analytics(s, p, page, q.months === '3' ? 3 : q.months === '12' ? 12 : 6)
   }
   if (page === 'business' || page === 'financial') {
     // Drill-down records follow the same scope as workspace records. A report grant alone
@@ -533,7 +661,11 @@ export function query(source: Store, id: string, module: string, q: Data, delive
     access(s,p).menus.has(r.kind) || list(p.data.roles).includes('auditrole'))]
     .sort((a,b) => b.data.at.localeCompare(a.data.at)) : undefined
   if (q.intent === 'list' || q.intent === 'export') {
-    const rows = filterLedger(scoped,p,page,audit || ledgerRows(scoped,p,page),page==='office' && q.format==='summary' ? {...q,type:'工作日志'} : q)
+    const rows = filterLedger(scoped,p,page,audit || ledgerRows(page==='deposits'?s:scoped,p,page,q.fund==='归档保证金'?'归档保证金':'公函押金'),page==='office' && q.format==='summary' ? {...q,type:'工作日志'} : q)
+    if (page==='cases') for (const c of rows) {
+      c.data.depositState=depositState(s,c.id)
+      c.data.cashReceived=amountOf(caseMoney(s,c.id).fee)
+    }
     if (q.intent === 'export') {
       check(allowed(s, p, page, '导出'), '无权导出台账')
       if (q.format === 'summary' && page === 'contracts')
@@ -551,7 +683,7 @@ export function query(source: Store, id: string, module: string, q: Data, delive
     const size = Number(q.pageSize || 8), index = Number(q.current || 1)
     check(Number.isSafeInteger(size) && size >= 1 && size <= 100 && Number.isSafeInteger(index) && index >= 1, '分页参数无效')
     const current = Math.min(index,Math.max(1,Math.ceil(rows.length/size)))
-    const fundBalances = page==='deposits' ? Object.fromEntries(of(scoped,'intake').filter(c=>c.data.caseNo && canSee(s,p,c)).map(c=>{
+    const fundBalances = page==='deposits' ? Object.fromEntries(of(scoped,'intake').filter(c=>c.data.caseNo && canSee(s,p,c,undefined,'deposits')).map(c=>{
       const {held,paid,reserved,available} = caseMoney(s,c.id,'','9999',q.fund==='归档保证金'?'归档保证金':'公函押金')
       return [c.id,{held,paid,reserved,available}]
     })) : undefined

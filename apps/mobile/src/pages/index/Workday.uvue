@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { Row } from '../../business'
+import { workbenchFeed, type DeskItem } from '../../workbench'
+import { weekdayOf } from '../../universe'
+import { appointments } from '../../desk'
+import DeskIcon from './DeskIcon.uvue'
+const props=defineProps<{
+  today:string; now:string; rows:Row[]; skyline:boolean
+  tasks:DeskItem[]; reviews:DeskItem[]
+  username:string; avatar?:string; unread:number; messages:boolean; calendar:boolean
+  pending?:number; matters?:number; timelineCount?:number; right:number
+}>()
+const emit=defineEmits<{
+  account:[]; search:[]; messages:[]; calendar:[date:string]
+  pending:[]; matters:[]; timeline:[]
+  item:[value:DeskItem]
+}>()
+const agenda = computed(() => props.calendar ? appointments(props.rows,props.today) : [])
+const items = computed(() => workbenchFeed(props.tasks,props.reviews,agenda.value,props.today,props.now))
+</script>
+<template>
+  <view class="workday">
+    <view class="day-mast">
+      <image v-if="skyline" class="day-skyline" src="/static/universe/skyline.svg" mode="scaleToFill" aria-hidden="true"/>
+      <template v-else>
+        <image class="day-building" src="/static/universe/headquarters.jpg" mode="aspectFill" aria-hidden="true"/>
+        <view class="day-shade"></view>
+      </template>
+      <view class="oa-row brand-row" :style="{paddingRight:right+'px'}">
+        <text class="brand-name row-spacer">LesDesk</text>
+        <button class="icon-button" aria-label="全局搜索" @tap="emit('search')"><DeskIcon name="search" :size="21"/></button>
+        <button v-if="messages" class="icon-button" aria-label="消息中心" @tap="emit('messages')"><DeskIcon name="bell" :size="21"/><view v-if="unread" class="red-dot"></view></button>
+        <button class="icon-button" aria-label="我的账户" @tap="emit('account')"><image v-if="avatar" :src="avatar" class="initial" mode="aspectFill"/><text v-else class="initial">{{ username.slice(0,1) }}</text></button>
+      </view>
+      <button class="plain oa-row today-stamp" @tap="calendar && emit('calendar',today)">
+        <text class="stamp-date">{{ today.slice(5,10).replace('-','.') }}</text>
+        <view class="stamp-side"><text>{{ weekdayOf(today) }}</text><text class="stamp-year">{{ today.slice(0,4) }}</text></view>
+      </button>
+    </view>
+    <view v-if="calendar || pending!==undefined || matters!==undefined || timelineCount!==undefined" class="oa-row overview">
+      <button v-if="calendar" class="plain" @tap="emit('calendar',today)">
+        <view class="metric-icon metric-calendar"><DeskIcon name="calendar-days" :size="21"/></view>
+        <text :class="{'metric-zero':!agenda.length}">{{ agenda.length }}</text><text class="meta">今日安排</text>
+      </button>
+      <button v-if="pending!==undefined" class="plain" @tap="emit('pending')">
+        <view class="metric-icon metric-approval"><DeskIcon name="clipboard-check" :size="21"/></view>
+        <text :class="{'metric-zero':!pending}">{{ pending }}</text><text class="meta">待我审批</text>
+      </button>
+      <button v-if="matters!==undefined" class="plain" @tap="emit('matters')">
+        <view class="metric-icon metric-cases"><DeskIcon name="briefcase-business" :size="21"/></view>
+        <text :class="{'metric-zero':!matters}">{{ matters }}</text><text class="meta">承办案件</text>
+      </button>
+      <button v-if="timelineCount!==undefined" class="plain" @tap="emit('timeline')">
+        <view class="metric-icon metric-timeline"><DeskIcon name="clock-3" :size="21"/></view>
+        <text :class="{'metric-zero':!timelineCount}">{{ timelineCount }}</text><text class="meta">案件时间线</text>
+      </button>
+    </view>
+    <view class="home-agenda">
+      <view class="desk-section-title oa-row"><text class="row-spacer">我的工作台</text>
+        <text v-if="items.length" class="meta">共 {{ items.length }} 项</text>
+      </view>
+      <view class="workbench-list">
+        <button v-for="entry in items" :key="entry.item.row.id" class="plain oa-row workbench-row" :class="'hue-'+entry.tone" @tap="emit('item',entry.item)">
+          <view class="workbench-icon"><DeskIcon :name="entry.item.icon" :size="19"/></view>
+          <view class="row-copy">
+            <view class="oa-row workbench-line">
+              <text class="row-spacer one-line">{{ entry.item.row.title }}</text>
+              <text class="workbench-status">{{ entry.item.label }}</text>
+            </view>
+            <text class="meta">{{ entry.detail }}</text>
+          </view>
+          <DeskIcon name="chevron-right" :size="16"/>
+        </button>
+        <view v-if="!items.length" class="empty">
+          <image class="empty-calendar" src="/static/universe/clear-list.svg" mode="aspectFit" aria-hidden="true"/>
+          <text>暂无待办事项</text>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>

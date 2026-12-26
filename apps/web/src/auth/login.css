@@ -14,8 +14,8 @@
   --line-hover: #747f88;
   --focus: #426791;
   --selection: #daebfc;
-  --primary: #313b56;
-  --primary-hover: #222a31;
+  --primary: var(--lex-accent);
+  --primary-hover: color-mix(in srgb, var(--primary) 85%, black);
   --on-primary: #fff;
   --error: #a73035;
   position: relative;
@@ -28,7 +28,7 @@
   color: var(--ink);
   background: var(--glass-wallpaper);
   color-scheme: light;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--lex-font);
 }
 :root[data-theme="dark"] .lex-login {
   --autofill: #333e48;
@@ -85,6 +85,29 @@
   border-radius: 22px;
 }
 .lex-login-title { margin-bottom: 32px; text-align: center; }
+.lex-login-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 16px;
+  border-radius: 15px;
+  background: linear-gradient(155deg, #536072, #263140);
+  box-shadow: inset 0 1px rgb(255 255 255 / 22%);
+  color: #fff;
+  font-size: 27px;
+}
+:root[data-material="white"] .lex-login {
+  --edge: #b9b9c0;
+  --focus: var(--lex-accent);
+  --autofill: #f1f5fc;
+}
+:root[data-material="white"] .lex-login-content {
+  background: var(--lex-surface);
+  border-color: var(--glass-edge);
+  box-shadow: 0 12px 44px -22px rgb(29 29 31 / 18%);
+  backdrop-filter: none;
+}
 .lex-login-title h1 {
   margin: 0;
   color: var(--ink);
@@ -111,7 +134,7 @@
   height: 48px;
   padding: 0 14px;
   border: 1px solid var(--edge);
-  border-radius: 9px;
+  border-radius: var(--glass-control-radius);
   background: var(--sheet);
   color: var(--ink);
   outline: none;
@@ -160,11 +183,21 @@
   outline-color: var(--error);
 }
 .lex-login-content .ant-form-item-explain-error { color: var(--error); font-size: .8125rem; }
+.lex-login-remember {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: -4px 0 14px;
+}
+.lex-login-remember .ant-checkbox-wrapper { color: var(--ink); padding-block: 4px; }
+.lex-login-remember > span { color: var(--caption); font-size: .8125rem; }
 .lex-login-content .lex-login-submit {
   height: 46px;
   margin-top: 6px;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--glass-control-radius);
   background: var(--primary);
   color: var(--on-primary);
   box-shadow: none;
@@ -186,6 +219,22 @@
   font-size: .8125rem;
   line-height: 1.7;
 }
+.lex-login-puzzle { color: var(--lex-text); }
+.lex-login-puzzle .ant-modal-container { border-radius: 20px; }
+.lex-puzzle-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lex-puzzle-heading .ant-btn { min-height: 44px; padding-inline: 6px; }
+.lex-puzzle-heading label { font-size: .875rem; }
+.lex-puzzle-picture { position: relative; overflow: hidden; border-radius: var(--glass-control-radius); background: var(--glass-pane); }
+.lex-puzzle-picture img { display: block; width: 100%; user-select: none; pointer-events: none; }
+.lex-puzzle-picture img + img { position: absolute; filter: drop-shadow(0 1px 2px #182a41a6); }
+.lex-puzzle-loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--glass-pane); }
+.lex-login-puzzle input[type="range"] { display: block; width: 100%; height: 44px; margin: 8px 0 0; touch-action: pan-y; accent-color: var(--lex-accent); cursor: pointer; }
+.lex-login-puzzle input:focus-visible { outline: 2px solid var(--lex-accent); outline-offset: 2px; border-radius: 8px; }
+.lex-puzzle-status { display: flex; align-items: baseline; gap: 6px; min-height: 2.8em; padding-top: 4px; color: var(--lex-secondary); font-size: 13px; line-height: 1.45; }
+.lex-puzzle-status[data-tone="success"] { color: #16704a; font-weight: 600; }
+.lex-puzzle-status[data-tone="error"] { color: #a73035; }
+:root[data-theme="dark"] .lex-puzzle-status[data-tone="success"] { color: #83ddb3; }
+:root[data-theme="dark"] .lex-puzzle-status[data-tone="error"] { color: #ffaeb2; }
 @media (max-width: 540px) {
   .lex-login { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
   .lex-login-content { max-width: 390px; padding: 32px clamp(18px, 6vw, 30px) 24px; }
@@ -193,6 +242,7 @@
   .lex-login-appearance { right: max(12px, env(safe-area-inset-right)); }
 }
 @media (max-height: 540px) {
+  .lex-login-mark { width: 38px; height: 38px; font-size: 21px; margin-bottom: 8px; border-radius: 11px; }
   .lex-login { padding-block: 60px 24px; }
   .lex-login-content { padding-block: 20px; }
   .lex-login-title { margin-bottom: 18px; }

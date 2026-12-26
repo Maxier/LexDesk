@@ -14,9 +14,13 @@ public sealed record FlowNode(string Id, string Kind, string Label, double X, do
 public sealed record FlowEdge(string Source, string Target, string? Branch);
 public sealed record FlowGraph(FlowNode[] Nodes, FlowEdge[] Edges, string? Business = null, string? OriginId = null, string? Teams = null, bool AllowReturn = true, bool AllowWithdraw = true, Guid? FormId = null, int? FormVersion = null)
 {
+    public const string CustomBusiness = "自定义申请";
+    public static IReadOnlyList<string> BuiltInBusinesses { get; } =
+        ["受案", "开函", "用章", "合同审查意见书", "开票", "退押", "归档", "报销", "借阅", "日常申请", "项目审批", "解除合同"];
+
     public void CheckDraft()
     {
-        if (Business is not (null or "受案" or "用章" or "开函" or "开票" or "退押" or "报销" or "归档" or "借阅" or "日常申请" or "项目审批" or "自定义申请") || ((FormId == null) != (FormVersion == null)) ||
+        if ((Business is not (null or CustomBusiness) && !BuiltInBusinesses.Contains(Business)) || ((FormId == null) != (FormVersion == null)) ||
             OriginId?.Length > 120 || Teams?.Length > 4000 || (!string.IsNullOrEmpty(Teams) && Teams.Split('、').Any(t => !Guid.TryParse(t,out _))))
             throw new ApplicationFault(FaultKind.InvalidInput, "业务类型或适用团队无效。");
         if (Nodes is null || Edges is null || Nodes.Length > 100 || Edges.Length > 200)
@@ -62,7 +66,7 @@ public sealed record FlowGraph(FlowNode[] Nodes, FlowEdge[] Edges, string? Busin
                     if (!decimal.TryParse(n.Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) || amount < 0)
                         throw new ApplicationFault(FaultKind.InvalidInput, $"「{n.Label}」须填写有效的非负金额。");
                 }
-                else if (n.Field != "caseType" || string.IsNullOrWhiteSpace(n.Value) || n.Comparison is not ("eq" or "ne"))
+                else if ((n.Field != "caseType" && !(Business == "开函" && (n.Field == "letterStage" && n.Value is ("首函" or "续函" or "特殊开函") || n.Field == "letterDeposit" && n.Value is ("待核押" or "已交" or "免交")))) || string.IsNullOrWhiteSpace(n.Value) || n.Comparison is not ("eq" or "ne"))
                     throw new ApplicationFault(FaultKind.InvalidInput, $"「{n.Label}」须配置判断字段及比较值。");
                 CheckBranches(n, exits, "yes", "no", "是", "否");
             }
@@ -81,6 +85,12 @@ public sealed record FlowGraph(FlowNode[] Nodes, FlowEdge[] Edges, string? Busin
         }
         Visit(Nodes.Single(n => n.Kind == "start").Id);
         if (visited.Count != Nodes.Length) throw new ApplicationFault(FaultKind.InvalidInput, "有节点无法从开始节点到达。");
+        if (Business == "解除合同")
+        {
+            var steps = Nodes.Where(n => n.Kind == "approval").ToArray();
+            if (steps.Length < 2 || Nodes.Any(n => n.Kind == "condition" || n.RouteRejection) || steps.Any(n => n.ApprovalMode == "all"))
+                throw new ApplicationFault(FaultKind.InvalidInput, "解除合同须依次经过财务核对和终审，请设置至少两个串行或签节点。");
+        }
         if (Business == "归档")
         {
             var byId = Nodes.ToDictionary(n => n.Id);

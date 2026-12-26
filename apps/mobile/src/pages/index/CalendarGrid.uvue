@@ -1,0 +1,42 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { Row } from '../../business'
+import { chineseDate } from '../../chineseCalendar'
+import { weekOf, weeksOfMonth } from '../../desk'
+import { occursOn } from '../../office'
+import { eventStyle } from '../../universe'
+const props = defineProps<{date:string; today:string; rows:Row[]; month?:string}>()
+const emit = defineEmits<{select:[date:string]}>()
+// Match the agenda's time order and stop after three markers for each date.
+const scheduled = computed(() => props.rows.filter(r => r.status==='已安排')
+  .sort((a,b) => (a.data.time || '').localeCompare(b.data.time || '')))
+const weeks = computed(() => {
+  const range = props.month ? weeksOfMonth(props.month) : [weekOf(props.date)]
+  return range.map(week => week.map((day,index) => {
+    const info = chineseDate(day.date)
+    const weekend = index >= 5
+    const rest = info.duty==='休' || (weekend && info.duty!=='班')
+    const dots:string[]=[]
+    for(const row of scheduled.value) {
+      if(occursOn(row,day.date)) dots.push(eventStyle(row.data.type).tone)
+      if(dots.length===3) break
+    }
+    const label = [day.date,'星期'+day.weekday,info.fullLunar,...info.festivals,info.dutyLabel,
+      day.date===props.today?'今天':'',day.date===props.date?'已选择':'',dots.length?'有日程':''].filter(Boolean).join('，')
+    return {...day,...info,rest,dots,label,weekend}
+  }))
+})
+</script>
+<template>
+  <view class="week-grid"><text v-for="d in weeks[0]" :key="d.weekday" :class="['week-label',{'rest-label':month?d.weekend:d.rest}]">{{ d.weekday }}</text></view>
+  <view v-for="week in weeks" :key="week[0].date" class="week-grid">
+    <button v-for="d in week" :key="d.date" :class="['week-day',{'rest-day':d.rest,'is-today':d.date===today,'is-selected':d.date===date,'outside-month':month && d.date.slice(0,7)!==month.slice(0,7)}]"
+      :data-date="d.date" :aria-label="d.label" @tap="emit('select',d.date)">
+      <view class="date-slot"><text class="date-num">{{ Number(d.date.slice(8)) }}</text><text v-if="d.duty" :class="d.duty==='休'?'duty off':'duty work'">{{ d.duty }}</text></view>
+      <text v-if="!month" :class="d.festivals.length?'lunar-caption festival':'lunar-caption'">{{ d.caption }}</text>
+      <view class="oa-row event-dots" aria-hidden="true">
+        <view v-for="(tone,i) in d.dots" :key="i" :class="'event-dot on hue-'+tone"></view>
+      </view>
+    </button>
+  </view>
+</template>

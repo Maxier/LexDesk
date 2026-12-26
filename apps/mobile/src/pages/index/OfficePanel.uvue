@@ -1,0 +1,251 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { pages, type Row, type Store, specs } from '../../../../web/src/domain/catalog'
+import { access, allowed, archiveRequired, get, label, of } from '../../../../web/src/domain/model'
+import { columnsFor, display, fieldName } from '../../../../web/src/domain/ledger'
+import { day } from '../../../../web/src/domain/format'
+import type { Command } from '../../../../web/src/domain/workspace'
+import { launches, occursOn, offices, records, rowMatches, taskActions } from '../../office'
+import { attachmentKeys } from '../../business'
+import * as api from '../../platform/api'
+import { approvalCaption } from '../../../../web/src/domain/approvalJourney'
+import RecordTabs from './RecordTabs.uvue'
+import DeskIcon from './DeskIcon.uvue'
+import { weekdayOf, type Receipt } from '../../universe'
+import { shortDay, caseTitle } from '../../desk'
+import MatterHandling from './MatterHandling.uvue'
+import BusinessEntry from './BusinessEntry.uvue'
+const props = defineProps<{ resumeId?:string; office:string; s:Store; person:Row; busy:boolean; initialDay:string; initialRow?:string; initialEdit?:string; initialPage?:string; initialCase?:string; visibleCases:Row[]; write:(module:string,command:Command)=>Promise<boolean> }>()
+const emit = defineEmits<{ receipt:[info:Receipt]; matter:[row:Row,documents:boolean]; failure:[e:unknown]; title:[name:string]; draftable:[value:boolean]; close:[] }>()
+const group = computed(() => offices.find(item => item.key === props.office)!)
+const tabs = computed(() => group.value.pages.filter(key => access(props.s,props.person).menus.has(key)))
+const page = ref(props.initialPage && tabs.value.includes(props.initialPage) ? props.initialPage : tabs.value[0] || '')
+const word = ref('')
+const selected = ref(props.initialRow || '')
+const projectParent = ref('')
+const showRecords = ref(false)
+let listOffset=0
+function selectDetail(item:Row) {
+  // #ifdef H5
+  if(!selected.value) listOffset=window.scrollY
+  // #endif
+  showRecords.value=false
+  selected.value=item.id
+  nextTick(()=>uni.pageScrollTo({scrollTop:0,duration:0}))
+}
+const editKind = ref(props.initialEdit || '')
+const editingId = ref('')
+const date = ref(props.initialDay || day())
+const allDates = ref(false)
+const note = ref('')
+const limit = ref(30)
+const fund = ref('公函押金')
+const balances = ref<Record<string,{held:number;paid:number;available:number;reserved:number}>>({})
+watch([page,fund,()=>props.s],async (_,__,invalidate) => {
+  let active=true; invalidate(()=>{active=false}); balances.value={}
+  if(page.value!=='deposits') return
+  try { const data=await api.depositBalances(fund.value); if(active) balances.value=data.fundBalances || {} }
+  catch(e){if(active)emit('failure',e)}
+},{immediate:true})
+const activeRow = computed(() => selected.value ? get(props.s,selected.value) : undefined)
+const ledger = computed(() => records(props.s,props.person,page.value,fund.value))
+const row = computed(() => ledger.value.find(item => item.id === selected.value) || activeRow.value)
+const rows = computed(() => ledger.value.filter(item => rowMatches(props.s,item,word.value) &&
+  (page.value !== 'calendar' || allDates.value || occursOn(item,date.value)) &&
+  (page.value !== 'deposits' || item.kind==='depositSummary' || (item.data.depositType || '公函押金')===fund.value)))
+const draftRows = computed(() => props.s.rows.filter(r => r.owner === props.person.id && r.status === '草稿' &&
+  Object.hasOwn(launches,r.kind) && allowed(props.s,props.person,r.kind,'编辑')))
+const availableLaunches = computed(() => Object.entries(launches).filter(([key]) => allowed(props.s,props.person,key,'编辑')))
+const detailKeys = computed(() => {
+  if (!row.value) return []
+  if(row.value.kind==='projects') return ['lead','client','type','start','due']
+  if(row.value.kind==='projectWork') return ['assignee','reviewer','due','note']
+  return [...new Set([...columnsFor(page.value),'issuedNo','conflictFlag','conflictCheckedAt','letterStage','letterDeposit','verifiedDeposit','depositCheckedBy','paymentFailure','paidDay','issuedDay',...(specs[row.value.kind]?.fields || []).map(f=>f.key)])]
+    .filter(k=>!['title','materials','roles','account','enabled','approvalNode','intakeNode','node'].includes(k) && display(props.s,row.value!,k)!=='—')
+})
+const fieldLabels:Record<string,string>={paymentFailure:'付款失败原因',lead:'负责人',client:'客户',type:'类别',start:'开始日期',due:'截止日期',assignee:'办理人',reviewer:'复核人',note:'备注'}
+const activeLoan=computed(()=>{
+  const r=row.value
+  return r?.kind==='loans' && r.owner===props.person.id && r.status==='借阅中' &&
+    r.data.type==='电子阅卷' && r.data.due>=day() ? r.id : ''
+})
+const loanDocuments=ref<Awaited<ReturnType<typeof api.loanFiles>>>()
+watch(activeLoan,async(id,_,invalidate)=>{
+  let current=true
+  invalidate(()=>{current=false})
+  loanDocuments.value=undefined
+  if (!id) return
+  try { const items=await api.loanFiles(id); if(current)loanDocuments.value=items }
+  catch(e){ if(current)emit('failure',e) }
+},{immediate:true})
+function openLoanFile(name:string,id:string){
+  if(activeLoan.value)void api.openAttachment(name+'~'+id,activeLoan.value).catch(e=>emit('failure',e))
+}
+const missing = computed(() => {
+  if(row.value?.kind!=='archives') return []
+  const archive=row.value
+  const present=of(props.s,'files').filter(r=>r.caseId===archive.caseId)
+  return archiveRequired(props.s,archive.caseId,archive).filter(key=>!present.some(f=>f.data.category===key))
+})
+const stages = computed(() => of(props.s,'projectStages').filter(r=>r.data.projectId===selected.value).sort((a,b)=>Number(a.data.sequence)-Number(b.data.sequence)))
+const tasks = computed(() => of(props.s,'projectWork').filter(r=>r.data.projectId===selected.value))
+const actions = computed(()=>row.value?.kind==='projectWork'?taskActions(props.s,props.person,row.value):[])
+const linkedCase=computed(()=>props.visibleCases.find(item=>item.id===row.value?.caseId))
+const caseFiles=computed(()=>linkedCase.value?attachmentKeys(props.s,linkedCase.value,true):[])
+const eventDay=computed(()=>row.value && occursOn(row.value,date.value)?date.value:row.value?.data.day || date.value)
+const fileKeys = computed(()=>row.value?attachmentKeys(props.s,row.value,false):[])
+const formRow = computed(()=>editingId.value?get(props.s,editingId.value):undefined)
+const reminderTemplate=ref(''),devicePush=ref(false),subscribing=ref(false)
+// #ifndef H5
+if(props.office==='calendar') api.reminderChannels().then(channels=>{
+  // #ifdef MP-WEIXIN
+  reminderTemplate.value=channels.wechatTemplate
+  // #endif
+  // #ifdef APP
+  devicePush.value=channels.app
+  // #endif
+}).catch(e=>emit('failure',e))
+// #endif
+async function remind() {
+  if(!row.value || subscribing.value)return
+  subscribing.value=true
+  try{
+    const eventDay=occursOn(row.value,date.value)?date.value:row.value.data.day
+    await api.subscribeReminder(row.value.id,eventDay,reminderTemplate.value)
+    uni.showToast({title:'本次提醒已登记'})
+  }catch(e){emit('failure',e)}finally{subscribing.value=false}
+}
+watch([editKind,selected,page,editingId],()=>emit('title',editKind.value ? (launches[editKind.value as keyof typeof launches] || (editingId.value?'编辑日程':'新建日程')) :
+  selected.value ? (page.value==='directory'?'人员详情':page.value==='calendar'?'日程详情':group.value.title+'详情') : group.value.title),{immediate:true})
+const entry=ref<InstanceType<typeof BusinessEntry>|null>(null)
+watch([editKind,editingId],()=>emit('draftable',editKind.value==='intake' && !editingId.value),{immediate:true})
+function draft(){entry.value?.draft()}
+function back() {
+  if(entry.value?.previous())return true
+  if ((props.initialEdit && editKind.value === props.initialEdit) || (props.initialRow && selected.value === props.initialRow && !editKind.value)) return false
+  if(editKind.value) { editKind.value='';editingId.value='';return true }
+  if(selected.value) {
+    selected.value=projectParent.value
+    showRecords.value=false
+    projectParent.value=''
+    note.value=''
+    nextTick(()=>uni.pageScrollTo({scrollTop:selected.value?0:listOffset,duration:0}))
+    return true
+  }
+  return false
+}
+defineExpose({back,draft})
+function finishEdit(){
+  if(props.initialEdit){emit('close');return}
+  editKind.value='';editingId.value=''
+}
+function selectPage(key:string){page.value=key;showRecords.value=false;selected.value='';projectParent.value='';word.value='';limit.value=30}
+function edit(kind:string,id=''){editKind.value=kind;editingId.value=id}
+async function cancelEvent(){
+  const answer=await uni.showModal({title:'取消这项日程？',content:row.value!.title,confirmText:'取消日程',cancelText:'保留'})
+  if(answer.confirm) await props.write('work',{type:'action',id:selected.value,action:'取消日程'})
+}
+async function act(action:string) {
+  if (['等待补件','退回任务'].includes(action) && !note.value.trim()) {emit('failure',new Error('请填写具体办理意见'));return}
+  if(await props.write('projects',{type:'project',action,id:selected.value,values:{note:note.value.trim()}})) note.value=''
+}
+function meta(r:Row){
+  if(page.value==='directory') return [label(props.s,r.data.department),r.data.phone].filter(Boolean).join(' · ')
+  if(page.value==='calendar') return [r.data.day,r.data.time+'–'+r.data.endTime,r.data.place].filter(Boolean).join(' · ')
+  const node=r.status==='审批中' && (r.data.approvalNode || r.data.intakeNode || r.data.node) ? approvalCaption(r) : ''
+  return [r.caseId ? label(props.s,r.caseId) : '',r.data.due || r.date,node].filter(Boolean).join(' · ')
+}
+function openFile(key:string){void api.openAttachment(key).catch(e=>emit('failure',e))}
+function copyPlace(place:string){ if(place)uni.setClipboardData({data:place}) }
+function call(phone:string){uni.makePhoneCall({phoneNumber:phone})}
+</script>
+<template>
+  <BusinessEntry v-if="editKind" :resume-id="resumeId" :initial-case="initialCase" @receipt="emit('receipt',$event)" ref="entry" :key="editKind+editingId" :s="s" :person="person" :kind="editKind" :existing="formRow"
+    :initial-day="date" :busy="busy" :write="write" @failure="emit('failure',$event)" @close="finishEdit" />
+  <view v-else-if="office === 'launch'">
+    <view class="rows"><button v-for="pair in availableLaunches" :key="pair[0]" class="record-row" @tap="edit(pair[0])">
+      <text class="row-copy row-title">{{ pair[1] }}</text><text class="muted">填写 ›</text>
+    </button></view>
+    <view v-if="draftRows.length" class="section"><text class="section-title">我的业务草稿</text><view class="rows">
+      <button v-for="item in draftRows" :key="item.id" class="record-row" @tap="edit(item.kind,item.id)">{{ item.title }}</button>
+    </view></view>
+  </view>
+  <view v-else-if="row" class="office-record" :class="{'edge-panel has-footer':row.kind==='calendar'}">
+    <view v-if="row.kind==='calendar'" class="event-detail edge-panel">
+      <view class="event-navy">
+        <text class="event-day">{{ shortDay(eventDay) }}　{{ weekdayOf(eventDay) }}</text>
+        <text class="event-clock">{{ row.data.time }}{{ row.data.endTime?' – '+row.data.endTime:'' }}</text>
+        <view class="oa-row event-name"><DeskIcon :name="row.data.type==='开庭'?'gavel':'calendar-clock'" :size="19"/><text>{{ row.data.type }}</text><text class="row-spacer">{{ row.title }}</text></view>
+      </view>
+      <button class="plain oa-row place-panel" aria-label="复制地点" @tap="copyPlace(row.data.place)">
+        <DeskIcon name="map-pin" :size="23"/><text class="row-spacer">{{ row.data.place || '地点待定' }}</text><DeskIcon name="landmark" :size="34"/>
+      </button>
+      <view class="desk-section-title oa-row">{{ row.data.type==='开庭'?'出庭信息':'日程信息' }}</view>
+      <view class="kv"><text class="muted">{{ row.data.type==='开庭'?'出庭律师':'负责人' }}</text><text class="kv-value">{{ label(s,row.data.person||row.owner) }}</text></view>
+      <button v-if="linkedCase" class="plain kv full-row" @tap="emit('matter',linkedCase,false)"><text class="muted">关联案件</text><text class="kv-value">{{ caseTitle(linkedCase) }} ›</text></button>
+      <view class="kv"><text class="muted">日程提醒</text><text class="kv-value">{{ +row.data.remind?'提前 '+row.data.remind+' 分钟':'未设提醒' }}</text></view>
+      <view v-if="row.data.note" class="kv"><text class="muted">备注</text><text class="kv-value">{{ row.data.note }}</text></view>
+      <view v-if="row.status!=='已安排' || row.data.repeat==='每周'" class="kv"><text class="muted">状态</text><text>{{ row.status }}　{{ row.data.repeat }}</text></view>
+      <view v-if="linkedCase" class="desk-section-title oa-row"><text class="row-spacer">{{ row.data.type==='开庭'?'开庭材料':'关联材料' }}</text>
+        <button class="quiet oa-row" @tap="emit('matter',linkedCase,true)">全部案卷 ›</button>
+      </view>
+      <button v-for="key in caseFiles.slice(0,2)" :key="key" class="plain oa-row paper-link" @tap="openFile(key)">
+        <DeskIcon name="file-text"/><text class="row-spacer">{{ key.split('~')[0] }}</text><DeskIcon name="chevron-right" :size="16"/>
+      </button>
+      <text v-if="linkedCase && !caseFiles.length" class="meta">暂无可查看的关联材料</text>
+      <view v-if="linkedCase" class="button-row sticky-footer">
+        <button class="secondary" @tap="emit('matter',linkedCase,false)">查看案件</button>
+        <button class="primary" @tap="emit('matter',linkedCase,true)">{{ row.data.type==='开庭'?'查看庭审材料':'查看卷宗' }}</button>
+      </view>
+    </view>
+    <template v-else>
+    <view class="detail-lead"><text class="badge neutral">{{ row.status }}</text><text class="detail-heading">{{ row.title }}</text></view>
+    <RecordTabs v-if="page!=='directory'" :s="s" :person="person" :row="row" :active="showRecords" @change="showRecords=$event"/>
+    <view v-show="!showRecords" class="kv-panel section"><view v-for="key in detailKeys" :key="key" class="kv">
+      <text class="muted">{{ fieldLabels[key] || fieldName(row.kind,key) }}</text><text class="kv-value">{{ display(s,row,key) }}</text></view></view>
+    </template>
+    <view v-show="!showRecords">
+    <button v-if="row.kind==='archives' && row.status==='草稿' && row.owner===person.id && allowed(s,person,'archives','编辑')" class="primary section" @tap="edit('archives',row.id)">填写归档申请</button>
+    <MatterHandling v-if="['deposits','letters','seals','archives','loans','invoices','expenses'].includes(page)" :key="row.id+row.status+fund" :page="page" :fund="fund" :row="row" :s="s" :person="person" :busy="busy" :write="write"/>
+    <button v-if="page==='directory' && row.data.phone" class="primary section" @tap="call(row.data.phone)">拨打办公电话</button>
+    <view v-if="activeLoan" class="section">
+      <text class="section-title">获批阅卷材料</text>
+      <text class="row-meta" v-if="!loanDocuments">正在载入阅卷材料</text>
+      <text class="row-meta" v-else-if="!loanDocuments.length">暂无电子材料</text>
+      <button v-for="file in loanDocuments" :key="file.attachmentId" class="record-row" @tap="openLoanFile(file.fileName,file.attachmentId)">{{file.documentTitle}} · {{file.fileName}}</button>
+    </view>
+    <text v-if="row.kind==='loans' && row.status==='借阅中' && row.data.due<day()" class="row-meta">本次借阅已到期，请办理归还。</text>
+    <view v-if="row.kind==='archives' && row.data.frozen" class="section"><text class="section-title">纸质材料核验</text><text class="body-copy">已核验并锁定卷宗目录</text></view>
+    <view v-else-if="row.kind==='archives' && access(s,person).menus.has('files')" class="section"><text class="section-title">材料核对</text><text class="body-copy">{{ missing.join('、') || '目录所列材料已齐备' }}</text></view>
+    <button v-for="file in fileKeys" :key="file" class="secondary section" @tap="openFile(file)">查看 {{ file.split('~')[0] }}</button>
+    <view v-if="row.kind==='calendar' && row.status==='已安排' && allowed(s,person,'calendar','编辑')" class="button-row section">
+      <button class="primary" @tap="edit('calendar',row.id)">修改日程</button><button class="secondary" :disabled="busy" @tap="cancelEvent">取消日程</button></view>
+    <button v-if="row.kind==='calendar' && row.status==='已安排' && (reminderTemplate || devicePush)" class="secondary section" :disabled="subscribing" @tap="remind">订阅本次日程提醒</button>
+    <view v-if="row.kind==='projects'" class="section"><text class="section-title">阶段与任务</text>
+      <view v-for="stage in stages" :key="stage.id" class="kv"><text>{{ stage.title }}</text><text class="muted">{{ stage.status }}</text></view>
+      <button v-for="task in tasks" :key="task.id" class="record-row" @tap="projectParent=row.id;selectDetail(task)"><text class="row-copy">{{ task.title }}</text>{{ task.status }} ›</button>
+      <view v-if="!tasks.length && !stages.length" class="empty">暂无阶段与任务</view></view>
+    <view v-if="actions.length" class="form-panel section"><text class="field-label">办理意见</text><textarea class="input textarea" v-model="note"/>
+      <view class="button-row"><button v-for="action in actions" :key="action" class="secondary" :disabled="busy" @tap="act(action)">{{ action }}</button></view></view>
+    </view>
+  </view>
+  <view v-else>
+    <view v-if="tabs.length>1" class="filter-strip"><button v-for="key in tabs" :key="key" :class="key===page?'chip selected':'chip'" @tap="selectPage(key)">{{ pages[key] }}</button></view>
+    <view v-if="page==='calendar'" class="section-head">
+      <picker mode="date" :value="date" @change="date=String($event.detail.value);allDates=false"><view class="chip">{{ date }}</view></picker>
+      <button class="link" @tap="allDates=!allDates">{{ allDates?'按日期查看':'查看全部' }}</button>
+      <button v-if="allowed(s,person,'calendar','编辑')" class="chip selected" @tap="edit('calendar')">新增日程</button>
+    </view>
+    <view class="search-wrap"><input class="search-input" v-model="word" placeholder-class="hint-text" :placeholder="page==='directory'?'搜索姓名、部门、团队或电话':'搜索名称、状态或关联案件'" /></view>
+    <view v-if="page==='deposits'" class="section"><picker :range="['公函押金','归档保证金']" @change="fund=['公函押金','归档保证金'][Number($event.detail.value)]"><view class="chip">{{ fund }} ▾</view></picker>
+      <view v-for="(balance,id) in balances" :key="id" v-show="(balance.held || balance.paid || balance.reserved) && label(s,id).includes(word)" class="kv">
+        <text>{{ label(s,id) }}</text><text>可退 ¥{{ (balance.available/100).toFixed(2) }}</text></view></view>
+    <view v-if="rows.length" class="rows">
+      <button v-for="item in rows.slice(0,limit)" :key="item.id" class="record-row" @tap="selectDetail(item)">
+        <view class="row-copy"><text class="row-title">{{ item.title }}</text><text class="row-meta">{{ meta(item) }}</text></view>
+        <text class="muted">{{ page==='directory'?'›':item.status }}</text>
+      </button>
+    </view><view v-else class="empty">{{ page==='calendar'&&!allDates?'当天没有日程':'暂无符合条件的记录' }}</view>
+    <button v-if="rows.length>limit" class="secondary" @tap="limit+=30">查看更多</button>
+  </view>
+</template>

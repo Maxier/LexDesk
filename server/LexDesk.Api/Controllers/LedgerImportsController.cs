@@ -22,14 +22,14 @@ public sealed class LedgerImportsController(ILedgerImportService imports) : Cont
     }
 
     [HttpGet("template")]
-    public async Task<IActionResult> Template(CancellationToken ct) => File(await imports.TemplateAsync(HttpContext.SessionAccount(), ct),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "历史台账导入模板.xlsx");
+    public async Task<IActionResult> Template([FromQuery] bool casesOnly, CancellationToken ct) => File(await imports.TemplateAsync(HttpContext.SessionAccount(), casesOnly, ct),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", casesOnly ? "历史案件台账模板.xlsx" : "历史台账导入模板.xlsx");
 
     [HttpPost, RequestSizeLimit(5_500_000)]
-    public async Task<ImportBatch> Preview(IFormFile file, CancellationToken ct)
+    public async Task<ImportBatch> Preview(IFormFile file, [FromQuery] bool casesOnly, CancellationToken ct)
     {
         using var stream = file.OpenReadStream();
-        return await imports.PreviewAsync(HttpContext.SessionAccount(), file.FileName, stream, ct);
+        return await imports.PreviewAsync(HttpContext.SessionAccount(), file.FileName, stream, casesOnly, ct);
     }
 
     [HttpGet("{id:guid}")]

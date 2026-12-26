@@ -1,4 +1,4 @@
-:root { color-scheme: light; --oa-blue: var(--lex-accent, #1677ff); font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; color: var(--lex-text, #172b4d); }
+:root { --oa-blue: var(--lex-accent, #1677ff); font-family: var(--lex-font); color: var(--lex-text, #172b4d); }
 body { margin: 0; background: transparent; }
 ._fc-designer ._fc-m-drag {
   container: studio-canvas / inline-size;
@@ -143,7 +143,7 @@ body { margin: 0; background: transparent; }
 ._fc-designer :is(._fc-l-tabs, ._fc-r-tabs, ._fc-m-tools) { border-color: var(--lex-line, #e1e7ef); }
 ._fc-designer :is(._fc-l-tab, ._fc-r-tab) { margin-inline: 6px; color: var(--lex-secondary, #596a80); font-weight: 550; }
 ._fc-designer ._fc-r-tab:only-child { color: var(--lex-text, #24344a); }
-._fc-designer ._fc-m-tools .devices { display: flex; align-items: center; padding: 2px; border-radius: 6px; background: var(--lex-raised, #f2f5f9); }
+._fc-designer ._fc-m-tools .devices { display: flex; align-items: center; padding: 2px; border-radius: 999px; background: var(--glass-well); }
 ._fc-designer ._fc-m-tools .devices .fc-icon {
   display: grid; place-items: center; width: 24px; height: 22px; margin: 0; font-size: 15px; border-radius: 4px;
 }
@@ -193,7 +193,7 @@ body { margin: 0; background: transparent; }
   & .fc-form-title > .anticon { order: 1; color: var(--lex-secondary, #687c94); }
   & :is(.ant-input-number, .ant-picker) { width: 100%; max-width: 100%; }
   & :is(.ant-input-number, .ant-input, .ant-picker, .ant-select-selector) { border-color: var(--lex-line, #cfd8e3); }
-  & :is(.ant-input, .ant-input-number, .ant-picker):hover { border-color: #4096ff; }
+  & :is(.ant-input, .ant-input-number, .ant-picker):hover { border-color: var(--oa-blue); }
   & :is(.ant-input:focus, .ant-input-number-focused, .ant-picker-focused) { border-color: var(--oa-blue); }
   & .ant-form-item-has-error :is(.ant-input,.ant-input-number,.ant-picker,.ant-select-selector) { border-color: #ff4d4f; }
   & ._fc-title { margin-block: 12px 14px; color: var(--lex-text, #192d47); font-weight: 650; border-bottom: 1px solid var(--lex-line, #e1e7ef); }
@@ -221,7 +221,7 @@ body { margin: 0; background: transparent; }
   box-shadow: var(--glass-lighting);
 }
 :root[data-theme] ._fc-designer ._fc-m-drag {
-  background: var(--glass-sheet);
+  background: var(--lex-surface);
   border-radius: var(--glass-radius);
 }
 :root[data-theme] ._fc-designer :is(._fc-l-menu, ._fc-m-tools) {
@@ -243,6 +243,22 @@ body { margin: 0; background: transparent; }
   background: var(--glass-sheen), var(--glass-panel);
   border: 1px solid var(--glass-edge);
   border-radius: var(--glass-inner-radius);
+}
+:root[data-material="white"] ._fc-designer :is(._fc-l, ._fc-r, ._fc-m-drag) {
+  background: var(--lex-surface); box-shadow: none;
+}
+:root[data-material="white"] ._fc-designer ._fc-l-list ._fc-l-item:not(:hover) { background: var(--lex-bg); }
+:root[data-theme] :is(button, [role="button"], input[type="range"]):focus-visible {
+  outline: 2px solid var(--lex-accent); outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(._fc-designer, .oa-form-document) button:not(:disabled, [draggable=true]):active { scale: .985; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] *, :root[data-theme] *::before, :root[data-theme] *::after {
+    scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
 @media (min-width: 1041px) {
   ._fc-designer > .ant-layout-content > .ant-layout-has-sider { gap: 12px; }

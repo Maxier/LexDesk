@@ -1,12 +1,12 @@
+[CmdletBinding()]
 param(
-    [ValidateRange(1024,65535)][int]$ApiPort = 5088,
     [ValidateRange(1024,65535)][int]$WebPort = 5178
 )
+$ApiPort = 5177
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 $api = $null
-$originalApiUrl = $env:LEXDESK_API_URL
 $originalConnection = $env:ConnectionStrings__LexDesk
 $originalRedis = $env:ConnectionStrings__Redis
 $originalBroker = $env:ConnectionStrings__RabbitMQ
@@ -98,7 +98,6 @@ try {
     & ./scripts/initialize-pilot-workflows.ps1 -ApiUrl $apiUrl
     Push-Location 'apps/web'
     try {
-        $env:LEXDESK_API_URL = $apiUrl
         node node_modules/vite/bin/vite.js --port $WebPort
         if ($LASTEXITCODE) { throw 'Web server exited.' }
     } finally { Pop-Location }
@@ -106,7 +105,6 @@ try {
     $env:ConnectionStrings__LexDesk = $originalConnection
     $env:Storage__SecretKey = $originalStorageSecret
     $env:Forms__Token = $originalFormToken
-    $env:LEXDESK_API_URL = $originalApiUrl
     $env:ConnectionStrings__Redis = $originalRedis
     $env:ConnectionStrings__RabbitMQ = $originalBroker
     $env:ASPNETCORE_ENVIRONMENT = $originalEnv

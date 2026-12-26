@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from 'vue'
+import { approvalInstance, detailRecords, flowSummary, handlingItem, journeyDisplay, journeyActor, recordJourney } from '../../../../web/src/domain/approvalJourney'
+import type { ApprovalTrace } from '../../../../web/src/domain/approvalPlan'
+import type { Row,Store } from '../../../../web/src/domain/catalog'
+import { approvalProgress } from '../../platform/api'
+
+const props=defineProps<{s:Store;person:Row;row:Row;active:boolean;documents?:boolean;inFiles?:boolean}>()
+const emit=defineEmits<{change:[records:boolean];files:[open:boolean]}>()
+const records=computed(()=>detailRecords(props.s,props.person,props.row))
+const summary=computed(()=>flowSummary(props.s,records.value.flow))
+const trace=shallowRef<ApprovalTrace>()
+const error=ref('')
+const loading=ref(false)
+const retry=ref(0)
+const flow=computed(()=>props.active ? records.value.flow : undefined)
+const instance=computed(()=>flow.value ? approvalInstance(flow.value) : '')
+const view=computed(()=>flow.value ? recordJourney(props.s,flow.value,trace.value) : undefined)
+const display=computed(()=>view.value ? journeyDisplay(view.value) : undefined)
+const longPath=computed(()=>(display.value?.steps.findIndex(step=>step.tone==='current') ?? -1)>2)
+const handling=computed(()=>props.row.history.map(handlingItem))
+
+function select(tab:'info'|'records'|'files') {
+  if (props.documents) emit('files',tab==='files')
+  emit('change',tab==='records')
+  uni.pageScrollTo({scrollTop:0,duration:0})
+}
+
+watch([instance,retry,flow],async (_,__,invalidate)=>{
+  let active=true
+  invalidate(()=>{active=false})
+  trace.value=undefined
+  error.value=''
+  loading.value=!!instance.value
+  if (instance.value) {
+    try {
+      const result=await approvalProgress(instance.value)
+      if (active) trace.value=result
+    } catch(e) {
+      if (active) error.value=(e as Error).message || '暂时无法读取流程记录'
+    } finally {
+      if (active) loading.value=false
+    }
+  }
+},{immediate:true})
+function locateCurrent() {
+  // #ifdef H5
+  const node=document.getElementById('journey-current')
+  if (!node) return
+  const rect=node.getBoundingClientRect()
+  uni.pageScrollTo({scrollTop:Math.max(0,window.scrollY+rect.top-window.innerHeight/3),duration:0})
+  // #endif
+  // #ifndef H5
+  uni.pageScrollTo({selector:'#journey-current',offsetTop:-160,duration:0})
+  // #endif
+}
+watch(()=>records.value.label,label=>{if(!label && props.active) emit('change',false)})
+</script>
+<template>
+  <view v-if="records.label || documents" class="record-tabs">
+    <view class="desk-tabs record-switch" role="tablist">
+      <button role="tab" :aria-selected="!active && !inFiles" :class="['plain','desk-tab',{chosen:!active && !inFiles}]" @tap="select('info')">基本信息</button>
+      <button v-if="records.label" role="tab" :aria-selected="active" :class="['plain','desk-tab',{chosen:active}]" @tap="select('records')">{{ records.label }}</button>
+      <button v-if="documents" role="tab" :aria-selected="inFiles" :class="['plain','desk-tab',{chosen:inFiles}]" @tap="select('files')">电子卷宗</button>
+    </view>
+    <view v-if="!active && !inFiles && summary" class="record-current">
+      <text>当前节点　{{ summary.node }}</text>
+      <text class="journey-muted">待办人　{{ summary.pending }}</text>
+    </view>
+    <view v-if="active" class="journey-body">
+      <view v-if="loading" class="empty" aria-live="polite">正在读取流程记录…</view>
+      <view v-else-if="error" class="empty" role="alert">
+        <text>{{ error }}</text><button class="secondary section" @tap="retry++">重试</button>
+      </view>
+      <template v-else-if="view && display">
+        <view class="oa-row journey-caption">
+          <text class="row-spacer journey-muted">{{ view.title }}{{ view.version?' · V'+view.version:'' }}</text>
+          <text v-if="!view.currentName" :class="['journey-state',{success:view.state==='已通过'}]">{{ display.state }}</text>
+          <button v-if="instance" class="plain" @tap="retry++">刷新</button>
+        </view>
+        <text v-if="view.historical" class="journey-muted">仅显示您参与的审批轮次。</text>
+        <text v-if="view.issue" class="journey-error">{{ view.issue }}</text>
+        <view v-if="view.currentName" class="journey-focus" aria-live="polite">
+          <view class="focus-row"><text>当前节点</text><text class="focus-value">{{view.currentName}}</text></view>
+          <view class="focus-row"><text>{{display.reviewerLabel}}</text><text class="focus-value">{{display.pending}}</text></view>
+          <button v-if="longPath" class="plain locate-step" @tap="locateCurrent">定位当前节点</button>
+        </view>
+        <view v-if="!display.steps.length" class="empty">暂无可查看的审批记录</view>
+        <view v-for="(step,i) in display.steps" :key="i" :id="step.tone==='current'?'journey-current':'journey-item-'+i"
+          :class="['journey-event','journey-'+step.tone]">
+          <view class="journey-rail">
+            <text class="journey-status">{{ step.label }}</text>
+            <view v-if="i+1<display.steps.length" class="journey-line"></view>
+          </view>
+          <view class="journey-content">
+            <text v-if="step.round" class="journey-muted">第 {{ step.round }} 轮</text>
+            <text class="journey-title">{{step.title}}</text>
+            <template v-if="step.tone==='current' && view.currentName">
+              <text v-if="step.detail" class="journey-muted">{{ step.detail }}</text>
+              <text class="journey-pending">{{display.reviewerLabel}}　{{display.pending}}</text>
+            </template>
+            <text v-if="step.tone==='future'" class="journey-muted">预计节点{{step.detail?' · '+step.detail:''}}</text>
+            <view v-for="(entry,j) in step.entries" :key="j" :class="['journey-entry',{separated:j>0 || step.tone==='current'}]">
+              <text v-if="entry.detail">{{ journeyActor(step,entry) }}</text>
+              <text v-if="entry.at" class="journey-muted">{{ entry.at }}</text>
+              <text v-if="entry.note" class="journey-note" selectable>{{ entry.note }}</text>
+            </view>
+          </view>
+        </view>
+      </template>
+      <template v-else>
+        <view v-if="!handling.length" class="empty">暂无可查看的记录</view>
+        <view v-for="(entry,i) in handling" :key="i" class="journey-entry handling-record">
+          <text class="journey-title">{{entry.title}}</text>
+          <text class="journey-muted">{{entry.detail}}　{{entry.at}}</text>
+          <text v-if="entry.note" selectable>{{entry.note}}</text>
+        </view>
+      </template>
+    </view>
+  </view>
+</template>
+<style>
+.record-tabs{overflow:visible}
+.record-switch{position:sticky;top:calc(52px + env(safe-area-inset-top,0px));z-index:3;background:var(--paper)}
+.from-path .record-switch{background:var(--canvas)}
+.record-current{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:12px 16px;background:var(--wash);border-radius:12px;font-size:var(--label);overflow-wrap:anywhere}
+.journey-body{overflow-wrap:anywhere;line-height:1.45;padding:10px 0 12px;font-size:var(--label);font-variant-numeric:tabular-nums}
+.journey-caption{min-height:44px;margin-bottom:6px;gap:10px}
+.journey-caption .plain{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;font-size:var(--label);color:var(--accent)}
+.journey-state{font-weight:600;font-size:var(--label)}
+.journey-state.success{color:var(--teal)}
+.journey-muted{color:var(--sub);font-size:var(--caption)}
+.journey-error{display:block;margin-bottom:14px;color:var(--danger)}
+.journey-focus{padding:14px;background:var(--wash);border-radius:13px;gap:9px;margin:0 0 18px}
+.focus-row{display:flex;flex-direction:row;gap:12px;align-items:baseline;color:var(--sub)}
+.focus-row>text:first-child{flex:none;min-width:4em}
+.focus-value{font-weight:650;font-size:var(--medium);flex:1;min-width:0;color:var(--accent)}
+.journey-focus .locate-step{display:flex;align-items:center;justify-content:center;min-height:44px;color:var(--accent);font-size:var(--label)}
+.journey-event{display:flex;flex-direction:row;align-items:stretch;gap:12px;overflow:visible}
+.journey-rail{position:relative;width:4.7em;display:flex;flex-direction:column;align-items:center;flex:none}
+.journey-status{display:block;width:100%;text-align:center;line-height:1.9;font-size:var(--label);font-weight:500;border-radius:7px;color:var(--sub);background:var(--soft);box-sizing:border-box}
+.journey-line{flex:1;margin:4px 0;border-left:1.5px solid var(--line)}
+.journey-done .journey-status{background:var(--mint);color:var(--teal)}
+.journey-returned .journey-status{background:var(--sand);color:var(--rust)}
+.journey-current .journey-status{background:#1456cb;color:#fff;font-weight:600}
+.journey-current .journey-content{padding:8px 12px 10px;margin:-8px 0 18px;background:var(--wash);border-radius:10px}
+.journey-current .journey-title,.journey-pending{color:var(--accent);font-weight:600}
+.journey-future .journey-status{background:transparent;border:1px dashed var(--sub)}
+.journey-current .journey-line,.journey-future .journey-line{border-left-style:dashed}
+.journey-content{min-width:0;flex:1;padding:0 0 20px;display:flex;flex-direction:column;gap:3px}
+.journey-title{font-size:var(--reader-size);font-weight:650;line-height:1.6}
+.journey-future .journey-title{font-weight:500;color:var(--sub)}
+.journey-entry{display:flex;flex-direction:column;gap:3px}
+.journey-entry.separated{border-top:1px solid var(--line);margin-top:6px;padding-top:7px}
+.journey-note{white-space:pre-wrap;margin-top:3px}
+.handling-record{border-top:1px solid var(--line)}
+.handling-record{padding:12px 0}
+</style>

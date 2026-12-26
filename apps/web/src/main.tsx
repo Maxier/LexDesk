@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceProvider, ThemeMenu } from './Appearance'
-import { WorkspaceToolbar } from './WorkspaceToolbar'
+import { WorkspaceToolbar, WorkspaceSkipLink, WorkspaceStart } from './WorkspaceToolbar'
 import { Badge, Button, Card, Grid, Layout, Menu } from 'antd'
 import { BankOutlined } from '@ant-design/icons'
 import type { MenuProps } from 'antd'
@@ -25,7 +25,7 @@ async function checkHealth(signal: AbortSignal): Promise<Health> {
   throw new Error('无法读取服务状态')
 }
 
-function Workbench({ user, logout, busy }: { user: Profile; logout: () => Promise<void>; busy: boolean }) {
+function Workbench({ user, logout, busy }: { user: Profile; logout: (allDevices?:boolean) => Promise<void>; busy: boolean }) {
   const [page,setPage] = useState('home')
   const compact = Grid.useBreakpoint().sm === false
   const dirtyFlow = useRef(false)
@@ -79,6 +79,7 @@ function Workbench({ user, logout, busy }: { user: Profile; logout: () => Promis
   }, [attempt])
 
   return <Layout className="shell">
+    <WorkspaceSkipLink />
     <Layout.Sider width={compact ? '100%' : 200} className="sidebar">
       <div className="brand"><BankOutlined aria-hidden="true" />LexDesk</div>
       <nav aria-label="主导航">
@@ -95,6 +96,7 @@ function Workbench({ user, logout, busy }: { user: Profile; logout: () => Promis
             <Button size="small" loading={busy} onClick={() => { if (mayLeaveFlow()) void logout() }}>退出登录</Button>
           </div>
         </WorkspaceToolbar>
+      <WorkspaceStart title={[...pages, ...settingsPages].find(item => item.key === active)!.label} />
       <Suspense key={active} fallback={<p>加载中…</p>}>
       <div className="workspace-view">
       {active==='home' ? <section><h1>工作台</h1>

@@ -1,3 +1,5 @@
+import { useTableDensity } from '../TableDensity'
+import { FilterBar } from '../FilterBar'
 import { RecordDrawer, RecordSections } from '../demo/RecordLayout'
 import { RecordHeader } from '../demo/RecordHeader'
 import { useEffect, useState } from 'react'
@@ -6,8 +8,7 @@ import { ProTable } from '@ant-design/pro-components'
 import { PlusOutlined, SearchOutlined, UserOutlined } from '@ant-design/icons'
 import './settings.css'
 import { configApi, problem } from './api'
-import { get, of, rolesOf } from '../domain/model'
-import type { Store } from '../domain/catalog'
+import { reconcileRoleSelection } from '../domain/roleMembership'
 
 type Person = {
   id: string
@@ -17,20 +18,32 @@ type Person = {
   revision: number
   departmentIds: string[]
   phone?: string
+  roleIds?: string[] | null
+  excludedRoleIds?: string[]
+  accountRoleIds?: string[] | null
 }
 
-type EditPerson = Person & { password: string }
-export type PersonnelCatalog = { people: Person[]; departments: { id: string; name: string }[] }
+type EditPerson = Person & { password: string; originalRoleIds?: string[]; originalExcludedRoleIds?: string[]; originalAccountRoleIds?: string[] }
+type RoleOption = { id: string; name: string; enabled: boolean }
+export type PersonnelCatalog = { people: Person[]; departments: { id: string; name: string }[];
+  roles?: RoleOption[]; accountRoles?: (RoleOption & { businessRoles: string[] })[] }
+
+function roleIds(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : undefined
+}
+
+function normalizePerson(person: Person): Person {
+  return { ...person, roleIds: roleIds(person.roleIds), excludedRoleIds: roleIds(person.excludedRoleIds), accountRoleIds: roleIds(person.accountRoleIds) }
+}
 
 export default function PeoplePanel({
   onSaved,
   embedded = false,
-  workspace,
 }: {
-  workspace?: Store
   onSaved: () => void
   embedded?: boolean
 }) {
+  const density = useTableDensity()
   const [data, setData] = useState<PersonnelCatalog>()
   const [edit, setEdit] = useState<EditPerson>()
   const [busy, setBusy] = useState(false)
@@ -43,7 +56,8 @@ export default function PeoplePanel({
   const [resetPassword, setResetPassword] = useState(false)
 
   async function load() {
-    setData(await configApi<PersonnelCatalog>('people'))
+    const catalog = await configApi<PersonnelCatalog>('people')
+    setData({ ...catalog, people: catalog.people.map(normalizePerson) })
   }
   useEffect(() => {
     void load().catch((error) => setError(problem(error)))
@@ -74,12 +88,19 @@ export default function PeoplePanel({
       enabled: true,
       revision: 0,
       departmentIds: [],
+      roleIds: Array.isArray(data?.roles) ? [] : undefined,
+      excludedRoleIds: Array.isArray(data?.roles) ? [] : undefined,
+      accountRoleIds: Array.isArray(data?.accountRoles) ? [] : undefined,
     })
   }
 
   async function open(id: string) {
     await action(async () => {
-      setEdit({ ...(await configApi<Person>('people/' + id)), password: '' })
+      const person = normalizePerson(await configApi<Person>('people/' + id))
+      const business = Array.isArray(data?.roles) ? person.roleIds ?? undefined : undefined
+      const accounts = Array.isArray(data?.accountRoles) ? person.accountRoleIds ?? undefined : undefined
+      setEdit({ ...person, roleIds: business, accountRoleIds: accounts, originalRoleIds: business,
+        originalExcludedRoleIds: person.excludedRoleIds, originalAccountRoleIds: accounts, password: '' })
       setResetPassword(false)
     })
   }
@@ -110,10 +131,13 @@ export default function PeoplePanel({
   const people = data?.people ?? []
   const departmentOptions = departments.map((item) => ({ value: item.id, label: item.name }))
   const departmentNames = new Map(departments.map((item) => [item.id, item.name]))
-  const roles = workspace ? of(workspace,'roles').filter(r => r.status === '启用') : []
-  const assigned = (id: string) => {
-    const person = workspace && get(workspace,id)
-    return person && workspace ? rolesOf(workspace,person) : []
+  const roles = Array.isArray(data?.roles) ? data.roles : []
+  const accountRoles = Array.isArray(data?.accountRoles) ? data.accountRoles : []
+  const hasCatalog = Array.isArray(data?.roles) && Array.isArray(data?.accountRoles)
+  const inherited = (person: Person) => accountRoles.filter(r => r.enabled && person.accountRoleIds?.includes(r.id)).flatMap(r => r.businessRoles)
+  function selectedRoles(person: Person) {
+    const defaults = new Set(inherited(person).filter(id => !person.excludedRoleIds?.includes(id)))
+    return roles.filter(r => person.roleIds?.includes(r.id) || (r.enabled && defaults.has(r.id)))
   }
   const search = query.trim().toLowerCase()
   const filtered = people.filter(
@@ -121,15 +145,16 @@ export default function PeoplePanel({
       (person.username.toLowerCase().includes(search) ||
         person.displayName.toLowerCase().includes(search)) &&
       (!department || person.departmentIds.includes(department)) &&
-      (!role || assigned(person.id).some(r => r.id === role)) &&
+      (!role || selectedRoles(person).some(r => r.id === role)) &&
       (status === 'all' || person.enabled === (status === 'enabled')),
   )
   const errorBox = error && <Alert type="error" title={error} showIcon />
   const invalidPassword =
     edit && (!edit.revision || !!edit.password) && (edit.password.length < 8 || !edit.password.trim())
 
+  const activeFilterCount = [department, role, status !== 'all'].filter(Boolean).length
   const filters = (
-    <div className="settings-filters">
+    <FilterBar activeCount={activeFilterCount} search={
       <Input
         className="settings-search"
         prefix={<SearchOutlined />}
@@ -138,7 +163,7 @@ export default function PeoplePanel({
         value={query}
         allowClear
         onChange={(e) => setQuery(e.target.value)}
-      />
+      />}>
       <Select
         aria-label="按部门筛选"
         placeholder="全部部门"
@@ -147,8 +172,8 @@ export default function PeoplePanel({
         options={departmentOptions}
         onChange={setDepartment}
       />
-      {workspace && <Select aria-label="按角色筛选" placeholder="全部角色" allowClear value={role}
-        options={roles.map(r => ({value:r.id,label:r.title}))} onChange={setRole} />}
+      <Select aria-label="按角色筛选" placeholder="全部角色" disabled={!hasCatalog} allowClear value={role}
+        options={roles.filter(r=>r.enabled).map(r => ({value:r.id,label:r.name}))} onChange={setRole} />
       <Select
         aria-label="按人员状态筛选"
         value={status}
@@ -171,19 +196,20 @@ export default function PeoplePanel({
       >
         重置
       </Button>
-    </div>
+    </FilterBar>
   )
 
   return (
     <section className="personnel-panel">
       {!embedded && <h1>人员管理</h1>}
       {!edit && errorBox}
+      {!edit && data && !hasCatalog && <Alert type="info" showIcon title="当前服务未提供完整角色信息，请更新 API 后分配角色。" />}
       {notice && <Alert type="success" title={notice} showIcon closable onClose={() => setNotice('')} />}
       <ProTable<Person>
         className="settings-table"
         rowKey="id"
         search={false}
-        size="middle"
+        size={density.size}
         headerTitle={
           <span className="settings-card-title">
             人员列表<small>{filtered.length} 人</small>
@@ -199,6 +225,7 @@ export default function PeoplePanel({
           >
             新增人员
           </Button>,
+          density.control,
         ]}
         options={false}
         toolbar={{ multipleLine: true, filter: filters }}
@@ -250,8 +277,8 @@ export default function PeoplePanel({
             render: (_,person) => person.phone ? <a href={'tel:' + person.phone}>{person.phone}</a> : '—',
           },
           {
-            title: '担任角色', key: 'roles', responsive: ['md'], hideInTable: !workspace,
-            render: (_,person) => assigned(person.id).map(r=>r.title).join('、') || '未分配',
+            title: '担任角色', key: 'roles', responsive: ['md'],
+            render: (_,person) => hasCatalog && person.roleIds && person.accountRoleIds ? selectedRoles(person).filter(r => r.enabled).map(r=>r.name).join('、') || '未分配' : '角色信息未提供',
           },
           {
             title: '状态',
@@ -340,7 +367,26 @@ export default function PeoplePanel({
                     placeholder="请选择部门" options={departmentOptions} value={edit.departmentIds}
                     onChange={departmentIds => setEdit({ ...edit, departmentIds })}/>
                 </Form.Item>
+                <Form.Item className="field-wide" label="业务角色" htmlFor="person-roles">
+                  <Select id="person-roles" mode="multiple" allowClear showSearch optionFilterProp="label"
+                    disabled={busy || !edit.roleIds} placeholder={edit.roleIds ? "选择业务角色，可多选" : "当前接口未返回业务角色"} value={edit.roleIds && selectedRoles(edit).map(r => r.id)}
+                    options={roles.filter(r => r.enabled || edit.roleIds?.includes(r.id)).map(r => ({
+                      value: r.id, label: r.name,
+                    }))}
+                    onChange={selected => {
+                      const enabledIds = new Set(roles.filter(r => r.enabled).map(r => r.id))
+                      const next = reconcileRoleSelection(selected, edit.roleIds ?? [], inherited(edit).filter(id => enabledIds.has(id)), edit.excludedRoleIds ?? [])
+                      setEdit({ ...edit, roleIds: next.direct, excludedRoleIds: next.excluded })
+                    }}/>
+                </Form.Item>
               </div>},{title:'登录与安全',content:<div className="record-form-grid">
+                <Form.Item className="field-wide" label="审批与配置角色" htmlFor="person-account-roles">
+                  <Select id="person-account-roles" mode="multiple" allowClear showSearch optionFilterProp="label"
+                    disabled={busy || !edit.accountRoleIds} placeholder={edit.accountRoleIds ? "选择审批与配置角色，可多选" : "当前接口未返回审批与配置角色"} value={edit.accountRoleIds}
+                    options={accountRoles.filter(r => r.enabled || edit.accountRoleIds?.includes(r.id))
+                      .map(r => ({ value: r.id, label: r.name }))}
+                    onChange={accountRoleIds => setEdit({ ...edit, accountRoleIds })}/>
+                </Form.Item>
                 <Form.Item label="登录账号" htmlFor="person-username" required>
                   <Input id="person-username" maxLength={128} value={edit.username}
                     onChange={e => setEdit({ ...edit, username: e.target.value })}/>

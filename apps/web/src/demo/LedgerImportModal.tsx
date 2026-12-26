@@ -3,6 +3,8 @@ import { RecordHeader } from './RecordHeader'
 import { useEffect, useState } from 'react'
 import { Alert, App, Button, Select, Space, Table, Tag, Upload } from 'antd'
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { useDemo } from './context'
+import { label } from '../domain/model'
 import {
   confirmLedger,
   getImportBatch,
@@ -12,13 +14,17 @@ import {
   type ImportBatchSummary,
 } from './live'
 
-export function LedgerImportModal({ close, refresh }: { close: () => void; refresh: () => Promise<void> }) {
+export function LedgerImportModal({ close, refresh, casesOnly = false, onImported }: {
+  close: () => void; refresh: () => Promise<void>; casesOnly?: boolean; onImported?: () => void
+}) {
   const { message } = App.useApp()
+  const { s } = useDemo()
   const [batch, setBatch] = useState<ImportBatch>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [history, setHistory] = useState<ImportBatchSummary[]>([])
   useEffect(() => {
+    if (casesOnly) return
     let active = true
     recentImports()
       .then((list) => {
@@ -30,7 +36,7 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
     return () => {
       active = false
     }
-  }, [batch?.id])
+  }, [batch?.id, casesOnly])
   async function restore(id: string) {
     setBusy(true)
     setError('')
@@ -48,7 +54,7 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
     setBatch(undefined)
     setBusy(true)
     try {
-      setBatch(await previewLedger(file))
+      setBatch(await previewLedger(file, casesOnly))
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -65,6 +71,7 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
       await refresh()
       message.success(result.rows.length + ' 条记录已加入待核列表')
       close()
+      onImported?.()
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -72,18 +79,19 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
     }
   }
   return (
-    <RecordDrawer open title="导入历史台账" onClose={busy ? undefined : close} mask={{closable:!busy}} keyboard={!busy}
+    <RecordDrawer open title={casesOnly ? '导入历史案件' : '导入历史台账'} onClose={busy ? undefined : close} mask={{closable:!busy}} keyboard={!busy}
       footer={<Space><Button disabled={busy} onClick={close}>取消</Button>
         <Button type="primary" disabled={!batch || !!batch.committedAt || invalid>0} loading={busy} onClick={submit}>
           {batch?.committedAt ? '已加入待核列表' : '加入待核列表'}</Button></Space>}>
-      <RecordHeader title={batch?.fileName || '历史台账导入'} status={batch ? (batch.committedAt ? '已提交' : invalid ? '需修正' : '待提交') : undefined}/>
+      <RecordHeader title={batch?.fileName || (casesOnly ? '历史案件台账' : '历史台账导入')} status={batch ? (batch.committedAt ? '已提交' : invalid ? '需修正' : '待提交') : undefined}/>
       <RecordSections sections={[{title:'导入文件',content:
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <p>
-          按模板填写，每次最多 500 行。合同和押金期初须填写已立案的案件编号。加入待核列表后，可逐条确认入账。
+          {casesOnly ? '必填原案号、案件名称、案件类型、委托方和原受案日期。可指定承办律师账号、办案团队和保密级别。律师留空时使用确认人，状态留空按办理中处理。每次最多 500 行，确认补录后进入案件台账。'
+            : '合同可按民事、刑事、行政、顾问、非诉分类，线下用印可登记原编号和去向。每次最多 500 行。合同和押金期初须填写已立案的案件编号。加入待核列表后，可逐条确认入账。'}
         </p>
         <Space wrap>
-          <Button icon={<DownloadOutlined />} href="/api/oa/settings/import-batches/template" download>
+          <Button icon={<DownloadOutlined />} href={'/api/oa/settings/import-batches/template' + (casesOnly ? '?casesOnly=true' : '')} download>
             下载 Excel 模板
           </Button>
           <Upload
@@ -128,7 +136,7 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
             <Table
               rowKey="rowNo"
               size="small"
-              scroll={{ x: 740 }}
+              scroll={{ x: casesOnly ? 1400 : 740 }}
               pagination={{ pageSize: 8, showSizeChanger: false }}
               dataSource={batch.rows}
               columns={[
@@ -136,8 +144,19 @@ export function LedgerImportModal({ close, refresh }: { close: () => void; refre
                 { title: '类型', dataIndex: 'entryType', width: 84 },
                 { title: '原台账编号', dataIndex: 'originalNo' },
                 { title: '记录名称', dataIndex: 'title' },
-                { title: '金额（元）', dataIndex: 'amount', width: 96, align: 'right' },
-                { title: '案件编号', dataIndex: 'caseReference' },
+                ...(casesOnly ? [
+                  { title:'案件类型', dataIndex:['caseFields','caseType'] },
+                  { title:'委托方', dataIndex:['caseFields','client'] },
+                  { title:'对方当事人', dataIndex:['caseFields','opponent'] },
+                  { title:'原受案日期', dataIndex:['caseFields','originalDate'] },
+                  { title:'案件状态', render: (_: unknown,row: typeof batch.rows[number]) => row.caseFields?.caseState || '办理中' },
+                  { title:'承办律师', dataIndex:['caseFields','lawyer'], render:(id?: string) => id ? label(s,id) : '确认人' },
+                  { title:'所属团队', dataIndex:['caseFields','team'], render:(id?: string) => id ? label(s,id) : '默认团队' },
+                  { title:'保密级别', dataIndex:['caseFields','secret'], render:(value?: string) => value || '普通' },
+                ] : [
+                  { title: '金额（元）', dataIndex: 'amount', width: 96, align: 'right' as const },
+                  { title: '案件编号', dataIndex: 'caseReference' },
+                ]),
                 {
                   title: '核验结果',
                   dataIndex: 'error',

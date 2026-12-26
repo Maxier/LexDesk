@@ -1,6 +1,7 @@
 import { join, list, type Data, type Row, type Store } from './catalog'
-import { access, allocations, allowed, canSee, check, clientData, partyLinks, get, has, history, insert, markDeleted, of, save, signal, submit } from './model'
+import { access, assignableTeams, allocations, allowed, canSee, check, clientData, partyLinks, get, has, history, insert, markDeleted, of, save, signal, submit } from './model'
 import { cents, day } from './format'
+import { dictionaryOptions } from './dictionaries'
 
 export const projectKinds = ['projects','projectStages','projectWork','projectDocs','projectVersions','projectNotes','projectTimes','projectArchives']
 export const projectTemplates: Record<string,string[]> = {
@@ -77,10 +78,10 @@ export function projectCommand(s:Store,p:Row,action:string,v:Data,id?:string) {
       check(c?.kind==='intake' && !!c.data.caseNo && c.status==='办理中' && access(s,p).menus.has('cases') && canSee(s,p,c),'请选择有权办理的已立案案件')
       check(!of(s,'projects').some(r=>r.caseId===c!.id),'此案件已建立项目')
     }
-    const team=v.team || c?.team || list(p.data.teams)[0]
-    check(get(s,team)?.kind==='departments' && get(s,team)?.status==='启用' && (access(s,p).all || has(p.data.teams,team)),'请选授权团队')
-    const type=choice(v.type,Object.keys(projectTemplates)), start=dateValue(v.start,'开始日期'),due=dateValue(v.due,'计划截止日')
-    check(start<=due,'截止日不能早于开始日')
+    const team=v.team ?? c?.team ?? ''
+    check(!team || assignableTeams(s,p,'projects').some(t=>t.id===team),'请选授权团队')
+    const type=choice(v.type,Object.keys(projectTemplates)), start=dateValue(v.start,'开始日期'),due=v.due ? dateValue(v.due,'计划截止日') : ''
+    check(!due || start<=due,'截止日不能早于开始日')
     const project=insert(s,'projects',required(v.title,'项目名称'),'待立项',p,{
       type,...clientData(s,p,required(v.client,'客户'),c),scope:required(v.scope,'委托范围'), lead:person(s,v.lead),
       reviewer:v.reviewer ? person(s,v.reviewer) : '',members:join(list(v.members).map(id=>person(s,id))),
@@ -155,8 +156,8 @@ export function projectCommand(s:Store,p:Row,action:string,v:Data,id?:string) {
     check(action==='确认结项','结项审批期间项目已锁定，请先完成审批或撤回申请')
   if(action==='编辑立项资料') {
     need('projects');manage();check(project.status==='待立项' && !waitingApproval(s,project),'立项审批期间不可改写资料')
-    project.title=required(v.title,'项目名称');const start=dateValue(v.start,'开始日期'),due=dateValue(v.due,'计划截止日')
-    check(start<=due,'截止日不能早于开始日');Object.assign(project.data,{...clientData(s,p,required(v.client,'客户'),project),scope:required(v.scope,'委托范围'),start,due,budget:amount(v.budget)})
+    project.title=required(v.title,'项目名称');const start=dateValue(v.start,'开始日期'),due=v.due ? dateValue(v.due,'计划截止日') : ''
+    check(!due || start<=due,'截止日不能早于开始日');Object.assign(project.data,{...clientData(s,p,required(v.client,'客户'),project),scope:required(v.scope,'委托范围'),start,due,budget:amount(v.budget)})
     for(const stage of rows('projectStages'))stage.data.due=due
   } else if(action==='维护成员') {
     need('projects');manage()
@@ -168,7 +169,7 @@ export function projectCommand(s:Store,p:Row,action:string,v:Data,id?:string) {
     Object.assign(project.data,{lead,reviewer,members,secret:get(s,project.caseId)?.data.secret==='密案'?'密件':choice(v.secret,['普通','密件'])})
   } else if(action==='提交立项' || action==='确认立项') {
     need('projects');manage();check(project.status==='待立项','项目已经立项')
-    if(action==='提交立项') approval(project,'项目立项',project.data.client+' · '+project.data.scope+'，预算 '+project.data.budget+' 元，截止 '+project.data.due)
+    if(action==='提交立项') approval(project,'项目立项',project.data.client+' · '+project.data.scope+'，预算 '+project.data.budget+' 元'+(project.data.due?'，截止 '+project.data.due:''))
     else {accepted();project.status='进行中';const first=rows('projectStages').sort((a,b)=>+a.data.sequence-+b.data.sequence)[0];if(first) first.status='进行中'}
   } else if(action==='项目归档') {
     need('projects');manage();check(project.status==='已结项','请先完成结项')
@@ -225,7 +226,7 @@ export function projectCommand(s:Store,p:Row,action:string,v:Data,id?:string) {
     } else if(action==='新增材料') {
       need('projects');const stage=v.stageId?linked('projectStages',v.stageId):undefined
       check(stage?.status!=='已完成','阶段已完成');child('projectDocs',required(v.title,'材料名称'),'待收集',{
-        category:choice(v.category,['客户材料','证据','工作底稿','交付成果']),stageId:stage?.id || '',required:choice(v.required,['是','否']),version:'0'})
+        category:choice(v.category,dictionaryOptions(s,'projectDocs.category')),stageId:stage?.id || '',required:choice(v.required,['是','否']),version:'0'})
     } else if(action==='上传版本') {
       need('projectDocs');check(!waitingApproval(s,target) && target.status!=='已交付','签发中或已交付的成果不可替换')
       const materials=required(v.materials,'文件'),version=String(Number(target.data.version)+1)
@@ -271,12 +272,12 @@ export function projectCommand(s:Store,p:Row,action:string,v:Data,id?:string) {
       if(action==='登记合同') save(s,p,'contracts',{projectId:project.id,title,caseId:project.caseId,team:project.team,client:join(partyLinks(project,'client').map(link=>link.id?'@client:'+link.id:link.name)),
         feeType:'固定收费',amount:sum,installment:required(v.installment,'期次'),due:dateValue(v.due,'收款日')})
       else {const expense=save(s,p,'expenses',{projectId:project.id,title,caseId:project.caseId,team:project.team,
-        type:choice(v.type,['差旅','诉讼垫付','办公','其他']),amount:sum,materials:required(v.materials,'票据')});submit(s,p,expense)}
+        type:choice(v.type,dictionaryOptions(s,'expenses.type')),amount:sum,materials:required(v.materials,'票据')});submit(s,p,expense)}
     } else if(action==='申请结项' || action==='确认结项') {
       need('projects');manage();const blockers=closeIssues(s,project);check(!blockers.length,blockers.join('，'))
       if(action==='申请结项') {
         const f=projectMoney(s,project)
-        if(f.outstanding>0 || f.expenses.some(r=>!['已付款','已拒绝','已撤回'].includes(r.status))) required(v.note,'未结款项处置说明')
+        if(f.outstanding>0 || f.expenses.some(r=>!['已付款','已拒绝','已撤回','已冲销'].includes(r.status))) required(v.note,'未结款项处置说明')
         approval(project,'项目结项',required(v.note,'结项说明'));project.data.closureNote=v.note
       } else {accepted();check(pendingApproval(s,project)?.data.type==='项目结项','请先提交结项审批');project.status='已结项';project.data.closed=day()}
     } else throw Error('未知项目操作')

@@ -7,6 +7,20 @@ namespace LexDesk.Api.Controllers.Business;
 [Route("api/oa/letters")]
 public sealed class LettersController(IWorkspaceService workspace, ISealService seals) : BusinessModuleController(workspace, "letters")
 {
+    public sealed record OpinionSeal(int Revision, bool Selected);
+    public sealed record PreviewOpinion(string Source, int Page, string? Record);
+
+    [HttpPut("seal-library/{id:guid}/opinion")]
+    public async Task<IActionResult> OpinionDefault(Guid id, OpinionSeal request, CancellationToken ct)
+    {
+        await seals.SetOpinionSealAsync(HttpContext.SessionAccount(),id,request.Revision,request.Selected,ct);
+        return NoContent();
+    }
+
+    [HttpPost("opinions/preview")]
+    public Task<OpinionPreview> OpinionPage(PreviewOpinion request, CancellationToken ct) =>
+        seals.PreviewOpinionAsync(HttpContext.SessionAccount(),request.Source,request.Page,request.Record,ct);
+
     [HttpGet("seals/{id}/preview")]
     public async Task<IActionResult> Preview(string id, [FromQuery]int page, CancellationToken ct)
     {

@@ -1,7 +1,7 @@
 import type { Store, Row, Data } from './catalog'
 import { list } from './catalog'
 import { amountOf, cents } from './format'
-import { access, allocations, allowed, canSee, check, get, has, history, insert, managesShares, of } from './model'
+import { recordSequence, access, allocations, allowed, canSee, check, get, has, history, insert, managesShares, of } from './model'
 
 export function incomeSources(s: Store, p: Row) {
   const menus=access(s,p).menus
@@ -22,10 +22,10 @@ export function incomeSources(s: Store, p: Row) {
 
 export function recipients(s: Store,contract: Row,role: string) {
   if (role==='团队留存') return of(s,'departments').filter(r=>r.id===contract.team && r.status==='启用')
-  const project=get(s,contract.data.projectId), matter=get(s,contract.caseId)
+  const project=get(s,contract.data.projectId), matter=get(s,contract.caseId) || get(s,contract.data.adviserId)
   const ids=role==='主办' ? [project?.data.lead || matter?.data.lawyer] :
     role==='协办' ? list(project ? project.data.members : matter?.data.assistants) : []
-  return of(s,'people').filter(r=>r.status==='启用' && has(r.data.teams,contract.team) && ids.includes(r.id))
+  return of(s,'people').filter(r=>r.status==='启用' && (!contract.team || has(r.data.teams,contract.team)) && ids.includes(r.id))
 }
 
 function portion(cents:number,basisPoints:number) {
@@ -61,7 +61,7 @@ export function distribute(s:Store,p:Row,v:Data,lines:Data[]) {
     check(!seen.has(line.shareRole+':'+line.beneficiary),'本次分配明细重复')
     seen.add(line.shareRole+':'+line.beneficiary)
   }
-  const batch='DIST-'+(s.serial+1)
+  const batch='DIST-'+recordSequence(s)
   lines.forEach((line,index)=>{
     const r=insert(s,'shares',v.title.trim(),'待付款',p,{
       batchId:batch,receiptId:source.receipt.id,contractId:source.contract.id,shareRole:line.shareRole,

@@ -1,3 +1,6 @@
+import { useRef } from 'react'
+import { detailRecords, flowSummary } from '../domain/approvalJourney'
+import { Journey } from './ApprovalJourney'
 import { FileTextOutlined, PrinterOutlined } from '@ant-design/icons'
 import {
   Alert,
@@ -13,9 +16,11 @@ import {
   Timeline,
   Typography,
 } from 'antd'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { historicalForm, type TimelineNode } from '../domain/caseTimeline'
 import type { OverlayMotion } from '../interaction'
-import { confirmParty, partyLinks } from '../domain/model'
+import { canOperate, confirmParty, partyLinks, recordNumber } from '../domain/model'
+import { intakeFiles } from '../domain/intakeForm'
 import { ArchiveDirectory } from './ArchiveDirectory'
 import { loanFiles } from './live'
 import StampDialog from './StampDialog'
@@ -23,13 +28,17 @@ import { AllocationLines } from './AllocationLines'
 import { list, pages, processNames, specs, type Data, type Field, type Row } from './catalog'
 import { useDemo } from './context'
 import { Attachment, FieldInput, valuesOf } from './fields'
+import { OpinionPlacement } from './OpinionPlacement'
 import {
   access,
   allowed,
   archiveRequired,
   canSee,
+  resumableStatus,
+  resumableTask,
   caseMoney,
   charge,
+  exempt,
   firstLetter,
   get,
   has,
@@ -45,7 +54,7 @@ import { amountOf, day, money } from './seed'
 import { editorSections } from './editorLayout'
 import { RecordHeader } from './RecordHeader'
 import { RecordDrawer, RecordSections, recordTabClassNames } from './RecordLayout'
-import { ApprovalProgress, DetailSection, RecordFields } from './RecordDetailSections'
+import { DetailSection, RecordFields } from './RecordDetailSections'
 function LoanMaterials({ loan }: { loan: string }) {
   const [files, setFiles] = useState<Awaited<ReturnType<typeof loanFiles>>>()
   const [error, setError] = useState('')
@@ -64,14 +73,14 @@ function LoanMaterials({ loan }: { loan: string }) {
   )}</DetailSection>
 }
 function Links({ rows, description }: { rows: Row[]; description?:(r:Row)=>string }) {
-  const { open } = useDemo()
+  const { open, s } = useDemo()
   return rows.length ? (
     <div className="linked-list">
       {rows.map((r) => (
         <button key={r.id} onClick={() => open(r)}>
           <span>
             <FileTextOutlined />　{r.title}
-            <small>{description?.(r)}{r.id}</small>
+            <small>{description?.(r)}{recordNumber(s,r)}</small>
           </span>
           <Status value={r.status} />
         </button>
@@ -85,8 +94,13 @@ import { businessForm, type Submission } from '../domain/applicationForm'
 import { NativeForm } from '../config/NativeForm'
 import { FormFields, LayoutFields } from '../config/FormFields'
 
+import {depositPending,financePending,isTermination,needsConflictCheck,settlementKeys} from '../domain/matterFlow'
 function DataList({ values, kind }: { values: Data; kind: string }) {
   const { s } = useDemo()
+  if (kind === 'intake') {
+    values = { ...values, ...intakeFiles(values) }
+    delete values.materials
+  }
   if (kind === 'applications') {
     const {definition,answers} = values as unknown as Submission
     if (definition && answers) return <>
@@ -98,7 +112,7 @@ function DataList({ values, kind }: { values: Data; kind: string }) {
   }
   return (
     <dl className="drawer-fields snapshot-fields">{Object.entries(values)
-        .filter(([k, v]) => v && !['snapshot', 'plan', 'allocations','applicationForm','formMaterials','clientLinks','opponentLinks'].includes(k))
+        .filter(([k, v]) => v && !['snapshot', 'plan', 'allocations','applicationForm','formMaterials','clientLinks','opponentLinks','placement','opinionSealName'].includes(k))
         .map(([k,v]) => {
           const type = specs[kind]?.fields.find(f => f.key === k)?.type
           return <div key={k} className={type === 'upload' || type === 'textarea' || v.length > 45 ? 'field-wide' : undefined}>
@@ -110,35 +124,46 @@ function DataList({ values, kind }: { values: Data; kind: string }) {
         })}</dl>
   )
 }
-export function Detail({ row: r, close, ...motion }: { row: Row; close: () => void } & OverlayMotion) {
+export function Detail({ row: r, close, timeline, ...motion }: {
+  row: Row; close: () => void; timeline?:{node?:TimelineNode; footer:ReactNode}
+} & OverlayMotion) {
   const { s, p, page, go, act, open, edit, live, firmName, commit } = useDemo(),
     a = access(s, p),
     [tab, setTab] = useState('info')
+  const head=useRef<HTMLDivElement>(null)
+  const {flow,label:historyLabel}=detailRecords(s,p,r)
+  const summary=flowSummary(s,flow)
   const c = r.kind === 'intake' ? r : get(s, r.caseId),
     isTask = r.kind === 'tasks',
     source = isTask ? get(s, r.data.source) : undefined
   const dataSource = source || r
-  const application = isTask || r.kind === 'applications' || (!!processNames[r.kind] && !(r.kind === 'office' && r.data.type === '工作日志'))
-  const task = isTask ? r : application && !r.data.instanceId
-    ? of(s, 'tasks').find(t => t.data.source === r.id && canSee(s,p,t))
-    : undefined
-  const conflicts = dataSource.kind === 'intake' ? issues(s,dataSource) : []
+  const sameRound = isTask && source && r.data.instanceId === source.data.instanceId
+  const pastForm = timeline && historicalForm(r)
+  const letter = dataSource.kind==='letters' && dataSource.data.letterNo ? dataSource.data : undefined
+  const priorLetter = r.kind==='letters' ? firstLetter(s,r) : undefined
+  const missingDeposit = r.kind==='letters' && r.caseId && !priorLetter && !exempt(s,r.caseId)
+    && !['调查专用证明','介绍信'].includes(r.data.type) && !rule(s,'首函押金').trim()
+  const application = isTask || r.kind === 'applications' || (!!processNames[r.kind] && (r.kind!=='closing'||isTermination(r)) && !(r.kind === 'office' && r.data.type === '工作日志'))
+  const conflicts = needsConflictCheck(dataSource) ? issues(s,dataSource) : []
   const searchConflict = dataSource.kind === 'intake' && a.menus.has('conflicts') && canSee(s,p,dataSource) ?
     <Button onClick={()=>go('conflicts',{source:dataSource.id})}>带入本案主体检索</Button> : undefined
   const limited = page === 'directory' && r.kind === 'people'
   const fields = limited
     ? ['department', 'teams', 'roles', 'phone']
-    : specs[r.kind]?.fields
+    : r.kind==='cashDeposits' ? ['caseId','depositType','amount','voucher'] : specs[r.kind]?.fields
         .map((f) => f.key)
-        .filter((k) => !['title', 'status', 'transfer'].includes(k)) || []
+        .filter((k) => !['title', 'status', 'transfer','placement'].includes(k)) || []
   const extras = [
+    ...settlementKeys,'postedFee','letterStage','letterDeposit','depositDue','verifiedDeposit','depositCheckedBy','conflictFlag','conflictCheckedAt','conflictDecision',
     'caseNo', 'leaveDuration','grossShare','deduction','deductionNote','taxAmount','shareRole','receiptId','contractId','batchId',
     'issuedNo',
     'actual',
     'archiveNo',
+    'archivedDay',
     'ticket',
     'voucher',
     'paidDay',
+    'paymentFailure',
     'used',
     'held',
     'net',
@@ -163,24 +188,43 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
   )
   const details = (
     <>
-      {r.kind==='intake' && r.data.caseNo && a.menus.has('projects') && <DetailSection title="关联项目">
+      {timeline?.node && <DetailSection title={timeline.node.title}>
+        <Space wrap>
+          <span>{timeline.node.date} {timeline.node.time}</span>
+          <span>{timeline.node.subtitle}</span>
+          {timeline.node.amount&&<strong>{timeline.node.amount}</strong>}
+        </Space>
+        {timeline.node.note&&<p>{timeline.node.note}</p>}
+      </DetailSection>}
+      {!timeline && r.kind==='intake' && r.data.caseNo && a.menus.has('projects') && <DetailSection title="关联项目">
         {of(s,'projects').find(x=>x.caseId===r.id) ? <Button onClick={()=>go('projects',{id:of(s,'projects').find(x=>x.caseId===r.id)!.id})}>查看项目</Button> : r.status==='办理中' && allowed(s,p,'projects','编辑') ? <Button onClick={()=>go('projects',{caseId:r.id})}>从此案件建立项目</Button> : '暂无关联项目'}
       </DetailSection>}
       {dataSource.kind==='office' && dataSource.data.reviewVersion && <DetailSection title="待签发定稿">
         {list(get(s,dataSource.data.reviewVersion)?.data.materials).map(id=><Attachment key={id} id={id} title={id.split('~')[0]}/>)}
       </DetailSection>}
+      {dataSource.kind==='invoices' && dataSource.data.invoiceQr && <DetailSection title="发票二维码"><Attachment id={dataSource.data.invoiceQr} title="查看或下载发票二维码"/></DetailSection>}
+      {dataSource.kind==='opinions' && dataSource.status==='审批中' && <DetailSection title="申请人确认的盖章位置">
+        <OpinionPlacement record={dataSource.id} source={dataSource.data.materials} value={dataSource.data.placement}/>
+      </DetailSection>}
+      {letter && <DetailSection title="审批生成的公函">
+        <p>{letter.letterNo}　{letter.letterDate}</p>
+        {letter.materials && <Attachment title={letter.materials.split('~')[0]} id={letter.materials}/>}
+      </DetailSection>}
       {dataSource.data.stampedFile && <DetailSection title="盖章件">
         {dataSource.data.usedSealName && <p>实际使用印章　{dataSource.data.usedSealName}</p>}
-        <Attachment title="已盖章合同" id={dataSource.data.stampedFile}/>
+        <Attachment title={dataSource.kind==='opinions'?'已盖章意见书.pdf':dataSource.kind==='letters'?'已盖章函件':'已盖章合同'} id={dataSource.data.stampedFile}/>
       </DetailSection>}
       {r.data.engineError && <Alert type="error" showIcon title={r.data.engineError}/>}
-      {application && <ApprovalProgress row={r} task={task}/>}
+      {pastForm ? <DetailSection title="当次提交表单"><DataList values={pastForm.data} kind={pastForm.kind}/></DetailSection>
+        : isTask && r.data.historical==='1'
+        ? <Alert type="info" showIcon title="仅显示您参与的审批轮次，请在流程记录中查看当时的申请内容。"/>
+        : null}
       {dataSource.kind !== 'applications' && (isTask ? JSON.parse(r.data.snapshot || '{}').applicationForm : r.data.applicationForm) &&
         <DetailSection title={dataSource.kind === 'intake' ? '原受案表单快照' : '流程申请表单'}><DataList kind="applications" values={JSON.parse(isTask ? JSON.parse(r.data.snapshot).applicationForm : r.data.applicationForm)}/></DetailSection>}
       {fieldGroups.filter(g=>g.fields.length).map(g=><DetailSection key={g.title} title={g.title}>
         <RecordFields row={r} keys={g.fields.map(f=>f.key)} phoneLink={limited}/>
       </DetailSection>)}
-      {r.kind==='intake' && allowed(s,p,'intake','编辑') && a.menus.has('clients') &&
+      {!timeline && r.kind==='intake' && allowed(s,p,'intake','编辑') && a.menus.has('clients') &&
         (['client','opponent'] as const).flatMap(role=>partyLinks(r,role).filter(link=>!link.id).map(link=>{
           const choices=of(s,'clients').filter(x=>canSee(s,p,x) && [x.title,...list(x.data.alias)].includes(link.name))
           return choices.length>0 && <DetailSection key={role+link.name} title={'确认客户档案 · '+link.name}>
@@ -189,32 +233,37 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
               onChange={clientId=>{const values={role,name:link.name,clientId};void commit((d,u)=>confirmParty(d,u,get(d,r.id)!,values),'已关联客户档案',{type:'party',id:r.id,values})}}/>
           </DetailSection>
         }))}
+      {r.kind!=='intake' && needsConflictCheck(r) && r.data.conflictCheckedAt && <Alert showIcon type={conflicts.length?'warning':'success'} title={conflicts.length?'利益冲突需要人工复核':'利冲检索未发现命中'}/>}
       {r.kind === 'intake' && <DetailSection title="利冲与收费复核">
         <Alert showIcon type={conflicts.length ? 'warning' : 'success'}
           title={conflicts.length ? '需复核' : '未发现已知冲突'}
-          description={a.ops.has('审批') && conflicts.length ? conflicts.join('。') : undefined}/>
+          description={allowed(s,p,'conflicts','审批') && conflicts.length ? conflicts.join('。') : undefined}/>
         {searchConflict}
         {feeKeys.length > 0 && <RecordFields row={r} keys={feeKeys}/>}
       </DetailSection>}
-      {uploadKeys.length > 0 && <DetailSection title="附件材料"><RecordFields row={r} keys={uploadKeys}/></DetailSection>}
+      {!letter && uploadKeys.length > 0 && <DetailSection title="附件材料"><RecordFields row={r} keys={uploadKeys}/></DetailSection>}
       {isTask && source && <DetailSection title="提交时的表单">
         <DataList values={JSON.parse(r.data.snapshot || '{}')} kind={source.kind}/>
-        {source.kind === 'intake' && <Alert showIcon type={conflicts.length ? 'warning' : 'success'}
+        {sameRound&&isTermination(source)&&source.data.financeCheckedBy&&<DetailSection title="财务核对结果"><RecordFields row={source} keys={settlementKeys.filter(k=>!!source.data[k])}/></DetailSection>}
+        {sameRound&&source.kind==='letters'&&source.data.depositCheckedBy&&<DetailSection title="首函核验结果"><RecordFields row={source} keys={['letterDeposit','verifiedDeposit','depositCheckedBy']}/></DetailSection>}
+        {depositPending(source)&&r.status==='审批中'&&allowed(s,p,'deposits','编辑')&&<Alert showIcon type="info" title="请先核对本案押金到账或减免，再通过财务核验" action={<Button onClick={()=>go('deposits',{caseId:source.caseId})}>押金登记表</Button>}/>}
+        {source.data.issuedNo&&<RecordFields row={source} keys={['issuedNo','issuedDay']}/>}
+        {needsConflictCheck(source) && <Alert showIcon type={conflicts.length ? 'warning' : 'success'}
           title={conflicts.length ? '利益冲突需要人工复核' : '利冲检索未发现命中'}
-          description={a.ops.has('审批') && conflicts.length ? conflicts.join('。') : undefined}/>}
+          description={allowed(s,p,'conflicts','审批') && conflicts.length ? conflicts.join('。') : undefined}/>}
         {searchConflict}
         {canSee(s,p,source) && a.menus.has(source.kind) && <Button onClick={() => open(source)}>打开业务单据</Button>}
       </DetailSection>}
       {r.kind === 'letters' && (
         <Alert
-          type="info"
-          title={firstLetter(s, r) ? '再次开函，引用 ' + firstLetter(s, r)!.id : '首函押金核验'}
+          type={missingDeposit ? 'warning' : 'info'}
+          title={priorLetter ? '再次开函，引用 ' + recordNumber(s,priorLetter) : '首函押金核验'}
           description={
+            !r.caseId ? '历史或临时事项按特批依据核验。' :
+            missingDeposit ? '未配置首函押金。请在登记签发前发布首函押金规则。' :
             '按当前政策应核押金 ¥' +
             money(amountOf(charge(s, r))) +
-            (r.caseId
-              ? '，本案押金余额 ¥' + money(amountOf(caseMoney(s, r.caseId).balance))
-              : '。历史或临时事项按特批依据核验。')
+            '，本案押金余额 ¥' + money(amountOf(caseMoney(s, r.caseId).balance))
           }
         />
       )}
@@ -303,7 +352,11 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
       )}
     </>
   )
-  const tabs = [{ key: 'info', label: isTask ? '审批详情' : '基本信息', children: details }]
+  const tabs = [{ key: 'info', label: '基本信息', children: details }]
+  if (!limited && flow) tabs.push({
+    key:'history', label:historyLabel,
+    children:tab==='history' ? <Journey record={flow} renderSnapshot={values=><DataList values={values} kind={dataSource.kind}/>}/> : <></>,
+  })
   if (r.kind === 'intake' && r.data.caseNo) {
     const m = caseMoney(s, r.id)
     if (a.menus.has('contracts'))
@@ -339,7 +392,7 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
       children: (
         <>
           {a.menus.has('files') && <DetailSection title="分类归档目录"><ArchiveDirectory matter={r}/></DetailSection>}
-          <Links rows={related.filter(x=>['letters','seals','archives','closing'].includes(x.kind))}/>
+          <Links rows={related.filter(x=>['letters','seals','opinions','archives','closing'].includes(x.kind))}/>
         </>
       ),
     })
@@ -363,13 +416,24 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
       ),
     })
   }
-  if (['letters', 'seals'].includes(r.kind) && r.data.sealMode !== '图片盖章')
+  if (historyLabel && ['letters', 'seals'].includes(r.kind) && r.data.sealMode !== '图片盖章' && r.data.documentMode!=='上传原件' && (!r.data.letterFormat || letter))
     tabs.push({
       key: 'print',
       label: '文书预览',
       children: (
         <>
           <div className="paper" id="print-document">
+            {letter ? <>
+              <h2>湖北三立律师事务所<br/>公　　函</h2>
+              <p style={{textAlign:'right'}}>{letter.letterNo}</p>
+              <p>{letter.recipient}：</p>
+              <p>　　{letter.letterBody}</p>
+              <p>　　特此函告</p>
+              <p style={{textAlign:'right'}}>湖北三立律师事务所<br/>{new Date(letter.letterDate).toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Shanghai'})}</p>
+              <p>律师电话：{letter.lawyerPhone}。</p>
+              {letter.secondPhone && <p>律师电话：{letter.secondPhone}。</p>}
+              <p>送达地址：宜昌市伍家岗区万达广场A座29楼。</p>
+            </> : <>
             <small>{firmName}</small>
             <h2>{r.data.type || '业务公函'}</h2>
             <p>{r.data.issuedNo || '待签发编号'}</p>
@@ -377,7 +441,9 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
             <p>{r.data.template || rule(s, '文书模板', '', r.data.type)}</p>
             <p>事项　{r.title}</p>
             <p>当事人　{r.data.party || label(s, r.data.client)}</p>
+            {(['plaintiff','defendingParty','representedParty','suspect','principal','cause'] as const).filter(k=>r.data[k]).map(k=><p key={k}>{fieldName(r.kind,k)}　{r.data[k]}</p>)}
             <p>登记日期　{r.data.issuedDay || r.date}</p>
+            </>}
           </div>
           <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
             打印预览
@@ -385,10 +451,10 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
         </>
       ),
     })
-  if (!limited)
+  if (!limited && !flow && historyLabel)
     tabs.push({
       key: 'history',
-      label: r.kind === 'flows' ? '配置记录' : '办理记录',
+      label: historyLabel,
       children: r.history.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无记录"/> : (
         <Timeline
           className="drawer-history"
@@ -415,31 +481,29 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
     intake: 'letters',
     contracts: 'invoices',
     closing: 'archives',
-    archived: 'deposits',
-    archives: 'deposits',
     letters: 'letters',
     seals: 'seals',
   }
+  const archiveDraft = r.kind === 'closing' && r.data.archiveId ? get(s,r.data.archiveId) : undefined
   const nextKind = next[r.kind],
     canNext =
       nextKind &&
-      a.ops.has('编辑') &&
-      a.menus.has(nextKind) &&
+      allowed(s,p,nextKind,'编辑') &&
       (r.kind === 'intake'
-        ? !!r.data.caseNo
-        : r.kind === 'archives'
-          ? r.status === '已归档'
+        ? !!r.data.caseNo && r.status==='办理中'
+        : r.kind === 'closing'
+          ? r.status==='已办结' && c?.status === '待归档' && (!archiveDraft || resumableStatus(archiveDraft.status))
           : r.kind === 'letters' || r.kind === 'seals'
             ? ['已作废', '已签发'].includes(r.status)
             : true)
-  const canResume = source?.kind === 'applications' && r.owner === p.id && ['待补正','草稿'].includes(r.status) && allowed(s,p,'launch','编辑')
-  const actions = buttons(s,p,r,page)
+  const canResume = source?.kind === 'applications' && r.owner === p.id && resumableTask(s,source)?.id===r.id && allowed(s,p,'launch','编辑')
+  const actions = timeline ? [] : buttons(s,p,r,page)
   return (
     <RecordDrawer
       {...motion}
       onClose={close}
-      title={limited ? '通讯录详情' : isTask ? '审批任务详情' : (pages[r.kind] || '业务单据') + '详情'}
-      footer={(actions.length > 0 || canNext || canResume) &&
+      title={limited ? '通讯录详情' : isTask ? '审批任务详情' : r.kind==='cashDeposits'?'押金登记详情':(pages[r.kind] || '业务单据') + '详情'}
+      footer={timeline ? timeline.footer : (actions.length > 0 || canNext || canResume) &&
         <Space wrap>
           {canResume && <Button type="primary" onClick={()=>go('launch',{task:r.id})}>继续填写</Button>}
           {actions.map((b) => (
@@ -449,13 +513,13 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
               type={['通过', '提交审批', '登记付款', '登记签发'].includes(b) ? 'primary' : 'default'}
               onClick={() => act(r, b)}
             >
-              {b === '登记签发' && r.data.sealMode === '图片盖章' ? '合同盖章' : b}
+              {b === '登记签发' && r.data.sealMode === '图片盖章' ? '文书盖章' : b}
             </Button>
           ))}
           {canNext && (
             <Button
               onClick={() =>
-                edit(nextKind, undefined, {
+                archiveDraft ? edit(nextKind,archiveDraft) : edit(nextKind, undefined, {
                   ...(['letters', 'seals'].includes(r.kind) ? r.data : {}),
                   previous: r.id,
                   caseId: c?.id || '',
@@ -471,8 +535,7 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
                     letters: r.kind === 'letters' ? '再次开函' : '申请开函',
                     seals: '重新申请',
                     invoices: '申请开票',
-                    archives: '发起归档',
-                    deposits: '申请退押',
+                    archives: '办理归档',
                   } as Data
                 )[nextKind]
               }
@@ -481,21 +544,27 @@ export function Detail({ row: r, close, ...motion }: { row: Row; close: () => vo
         </Space>
       }
     >
-      <RecordHeader title={r.title} status={r.status} id={r.id} owner={r.owner && label(s,r.owner)}
-        ownerLabel={application ? '申请人' : '登记人'} date={r.date} />
-      <Tabs activeKey={tab} onChange={setTab} items={tabs}
-        classNames={recordTabClassNames} />
+      <div ref={head}><RecordHeader title={r.title} status={r.status} id={recordNumber(s,r)} owner={r.owner && label(s,r.owner)}
+        ownerLabel={application ? '申请人' : '登记人'} date={r.date} /></div>
+      {summary && tab==='info' && <div className="record-flow-summary">
+        <strong>当前节点　{summary.node}</strong><span>待办人　{summary.pending}</span>
+      </div>}
+      {tabs.length===1 ? <div className="record-tab-content">{details}</div> :
+        <Tabs activeKey={tabs.some(item=>item.key===tab)?tab:'info'} onChange={key=>{
+          setTab(key)
+          head.current?.closest<HTMLElement>('.lex-drawer-body')?.scrollTo(0,0)
+        }} items={tabs} classNames={recordTabClassNames} />}
     </RecordDrawer>
   )
 }
 export function ActionDialog({ row, action, close, ...motion }: { row: Row; action: string; close: () => void } & OverlayMotion) {
-  const { s, commit } = useDemo(),
+  const { s,p, commit } = useDemo(),
     [form] = Form.useForm(),
     src = get(s, row.data.source),
     [error, setError] = useState(''),
     [lines, setLines] = useState<Data[]>([]),
     [busy,setBusy] = useState(false)
-  if (row.kind === 'seals' && row.data.sealMode === '图片盖章' && action === '登记签发') return <StampDialog row={row} close={close} {...motion}/>
+  if (['letters','seals'].includes(row.kind) && row.data.sealMode === '图片盖章' && action === '登记签发') return <StampDialog row={row} close={close} {...motion}/>
   const definition = action === '提交审批' ? businessForm(s,row.kind,row.team,row) : undefined
   const savedForm:Submission|undefined = row.data.applicationForm ? JSON.parse(row.data.applicationForm) : undefined
   const fields: Field[] =
@@ -524,7 +593,7 @@ export function ActionDialog({ row, action, close, ...motion }: { row: Row; acti
                   key: 'note',
                   label: '办理意见',
                   type: 'textarea',
-                  required: action !== '通过' || (src?.kind === 'intake' && issues(s, src).length > 0),
+                  required: action !== '通过' || (!!src && needsConflictCheck(src) && issues(s, src).length > 0),
                 },
               ]
             : []
@@ -533,8 +602,14 @@ export function ActionDialog({ row, action, close, ...motion }: { row: Row; acti
       { key: 'amount', label: '金额（元）', type: 'money', required: true },
       { key: 'voucher', label: action === '登记减免' ? '减免批件及依据' : '收款凭证', required: true },
     )
+  if (['登记发票冲销','登记付款冲销'].includes(action)) fields.push(
+    {key:'voucher',label:'已办理的冲销凭证号（仅登记，不执行退款或税务操作）',required:true},
+    {key:'note',label:'冲销原因',type:'textarea',required:true})
+  if (action==='结清历史押金') fields.push({key:'depositType',label:'实际退款类别',required:true,options:['公函押金','归档保证金'].filter(f=>caseMoney(s,row.id,'','9999',f).available>0)},{key:'voucher',label:'实际退款凭证号',required:true})
+  if (action==='补传发票二维码') fields.push({key:'invoiceQr',label:'发票二维码图片',type:'upload',required:true})
   if (action === '登记开票')
     fields.push(
+      {key:'invoiceQr',label:'发票二维码图片',type:'upload'},
       { key: 'actual', label: '票面金额（元）', type: 'money', required: true },
       { key: 'note', label: '差异说明', type: 'textarea' },
     )
@@ -542,10 +617,23 @@ export function ActionDialog({ row, action, close, ...motion }: { row: Row; acti
   const seats = list(row.data.pendingSeats)
   const replaceOne = reassignment && row.data.assignmentMode === 'all'
   if (replaceOne) fields.unshift({key:'from',label:'原办理人',required:true})
-  const archiveCheck = action === '通过' && src?.kind === 'archives'
+  const archiveSource=action==='确认档案与领导签字'?row:src
+  const archiveCheck = action==='确认档案与领导签字' || (action==='通过' && src?.kind==='archives' && !src.data.archiveSettlement)
+  if (action==='通过' && src?.kind==='archives' && src.data.archiveSettlement && canOperate(s,p,'admin')) fields.push({key:'paperReceived',label:'纸质材料交接',options:['已接收','待接收'],required:true})
+  if (action==='确认档案与领导签字') fields.push({key:'signer',label:'纸质归档审批签字人',required:true})
+  if (action==='财务完结归档') {
+    const amounts=['公函押金','归档保证金'].map(f=>({fund:f,amount:caseMoney(s,row.caseId,'','9999',f).available}))
+    fields.push({key:'voucher',label:'实际退款凭证号',required:amounts.some(x=>x.amount>0),tip:amounts.map(x=>x.fund+' ¥'+(x.amount/100).toFixed(2)).join('　')})
+  }
   if (action === '关联正式案件')
     fields.push({ key: 'caseId', label: '正式案件', type: 'case', required: true })
-  if (action === '通过' && src?.kind === 'intake' && issues(s, src).length)
+  if(action==='通过' && src && financePending(src)) fields.push(
+    {key:'financeReceived',type:'money',label:'实收律师费（元）',required:true,tip:'提交时已核销 ¥'+src.data.postedFee+'。未收或未退请填 0。'},
+    {key:'refundDue',type:'money',label:'应退律师费（元）',required:true},
+    {key:'refundPaid',type:'money',label:'已退律师费（元）',required:true},
+    {key:'refundVoucher',label:'退款凭证号（发生退款时必填）'},
+    {key:'financeNote',type:'textarea',label:'核对说明（有差异时必填）'})
+  if (action === '通过' && src && needsConflictCheck(src) && issues(s, src).length)
     fields.unshift({
       key: 'disposition',
       label: '利冲处置结论',
@@ -604,13 +692,17 @@ export function ActionDialog({ row, action, close, ...motion }: { row: Row; acti
           from: replaceOne && seats.length === 1 ? seats[0] : undefined,
           fee: 0,
           deposit: 0,
-          amount: action==='收取归档保证金' ? undefined : Number(rule(s, '首函押金', '500')),
+          amount: action==='收取归档保证金' ? undefined : (rule(s,'首函押金') ? Number(rule(s,'首函押金')) : undefined),
           actual: Number(row.data.amount || 0),
-          contract: of(s, 'contracts').find((x) => x.caseId === row.caseId)?.id,
+          contract: row.data.contract || (get(s,row.data.otherMatter)?.kind==='advisers'?row.data.otherMatter:undefined),
         }}
       >
         {definition && <><h3>{definition.formName} · V{definition.formVersion}</h3><FormFields designer={definition.designer} group="extension" fields={definition.fields} layout={definition.layout}/></>}
         {fields.map(f => {
+          if (action==='核销分摊' && f.key==='contract') {
+            const options=s.rows.filter(x=>['contracts','advisers'].includes(x.kind) && canSee(s,p,x) && (!row.caseId || x.caseId===row.caseId) && (!row.data.contract || row.data.contract===x.id) && (!row.data.otherMatter || row.data.otherMatter===x.id || x.data.projectId===row.data.otherMatter)).map(x=>({value:x.id,label:x.title+' · '+(x.data.installment || x.id)}))
+            return <Form.Item key={f.key} name={f.key} label="合同期次／顾问合同" rules={[{required:true}]}><Select showSearch optionFilterProp="label" options={options}/></Form.Item>
+          }
           if (reassignment && (f.key === 'person' || f.key === 'from')) {
             const ids = f.key === 'from' ? seats : list(row.data.replacementUsers).filter(id =>
               !(replaceOne || seats.length === 1) || !seats.includes(id))
@@ -623,18 +715,18 @@ export function ActionDialog({ row, action, close, ...motion }: { row: Row; acti
         })}
         {archiveCheck && (
           <Form.Item name="check" label="逐项验收">
-            <Checkbox.Group options={archiveRequired(s,src!.caseId,src)} />
+            <Checkbox.Group options={archiveRequired(s,archiveSource!.caseId,archiveSource)} />
           </Form.Item>
         )}
       </Form>
       {action === '核销分摊' && <AllocationLines receipt={row} lines={lines} onChange={setLines} />}
   </>
-  const okText = action === '删除' ? '确认删除' : '确认' + action
-  const danger = ['删除','拒绝','作废'].includes(action)
+  const okText = action.startsWith('确认') ? action : '确认' + action
+  const danger = ['删除','拒绝','作废','登记发票冲销','登记付款冲销'].includes(action)
   if (asRecord) return <RecordDrawer {...motion} title={action} onClose={busy ? undefined : close}
     footer={<Space><Button disabled={busy} onClick={close}>取消</Button>
       <Button type="primary" danger={danger} loading={busy} onClick={confirmAction}>{okText}</Button></Space>}>
-    <RecordHeader title={row.title} status={row.status} id={row.id} owner={row.owner && label(s,row.owner)} date={row.date}/>
+    <RecordHeader title={row.title} status={row.status} id={recordNumber(s,row)} owner={row.owner && label(s,row.owner)} date={row.date}/>
     <RecordSections sections={[{title:'办理信息',content}]}/>
   </RecordDrawer>
   return <Modal {...motion} title={action} onCancel={close} okText={okText} okButtonProps={{danger}} confirmLoading={busy} onOk={confirmAction}>

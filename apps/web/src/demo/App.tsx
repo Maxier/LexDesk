@@ -1,3 +1,5 @@
+import { followCommand, progressText } from '../domain/progress'
+import { commandProgress } from './live'
 import {
   ApartmentOutlined,
   AuditOutlined,
@@ -7,10 +9,13 @@ import {
   BookOutlined,
   CheckOutlined,
   DashboardOutlined,
-  DownOutlined,
   FileProtectOutlined,
   FolderOpenOutlined,
   MenuOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  RightOutlined,
+  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -38,17 +43,20 @@ import {
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import { lazy, Suspense, useCallback, useEffect, useState, useRef } from 'react'
-import { groups, list, pages, type Data, type Row, type Store } from './catalog'
+import { groups as modules, list, pages as modulePages, type Data, type Row, type Store } from './catalog'
+import { timelineAvailable } from '../domain/caseTimeline'
 import { DemoContext } from './context'
 import './demo.css'
 import { AppearanceProvider, ThemeMenu, useAppearance } from '../Appearance'
-import { WorkspaceToolbar } from '../WorkspaceToolbar'
+import { WorkspaceAccountMenu, WorkspaceToolbar, WorkspaceSkipLink, WorkspaceStart } from '../WorkspaceToolbar'
 import { OverlayPresence } from '../interaction'
 import { DesignerLayout } from '../config/DesignerToolbar'
 import '../config/settings.css'
 import type { EditorState } from './fields'
 import { Home } from './Home'
-import { access, allowed, canSee, get, label, of, UnstaffedApproval } from './model'
+import { HorizonNav } from './HorizonNav'
+import { access, allowed, canSee, get, label, of, recordNumber, UnstaffedApproval } from './model'
+import { intakeFiles } from '../domain/intakeForm'
 import { noticeRows } from './presentation'
 import { seed } from './seed'
 import { Walkthrough } from './Walkthrough'
@@ -60,6 +68,11 @@ import type { Command } from '../domain/workspace'
 const RolesPanel = lazy(() => import('../config/RolesPanel'))
 const LaunchPage = lazy(() => import('./LaunchPage'))
 const OfficeTools = lazy(() => import('../tools/OfficeTools'))
+const CaseTimeline = lazy(() => import('./CaseTimeline'))
+// A personal view of existing records, with no separate business or write permission.
+const pages:Record<string,string> = {...modulePages,caseTimeline:'案件时间线'}
+const groups = modules.map(g=>g.id!=='work'?g:{...g,name:'个人工作区',pages:g.pages.flatMap(item=>
+  item.key==='calendar'?[item,{key:'caseTimeline',title:pages.caseTimeline}]:[item])})
 const ProjectWorkspace = lazy(() => import('./ProjectWorkspace'))
 const SealLibrary = lazy(() => import('./SealLibrary'))
 const FormDesigner = lazy(() => import('../config/FormDesigner'))
@@ -73,13 +86,15 @@ const Ledger = lazy(() => import('./Ledger').then((m) => ({ default: m.Ledger })
 const Messages = lazy(() => import('./Ledger').then((m) => ({ default: m.Messages })))
 const Permissions = lazy(() => import('./Permissions').then((m) => ({ default: m.Permissions })))
 const Reports = lazy(() => import('./Reports').then((m) => ({ default: m.Reports })))
+const Analytics = lazy(() => import('./Analytics'))
+const DictionaryPanel = lazy(() => import('../config/DictionaryPanel'))
 dayjs.locale('zh-cn')
 const KEY = 'lexdesk.pro.demo.v1',
   IDENTITY = 'lexdesk.pro.user'
 function load() {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || 'null')
-    if ([1,2,3].includes(v?.version) && Array.isArray(v.rows)) {
+    if ([1,2,3,4,5].includes(v?.version) && Array.isArray(v.rows)) {
       const store = v as Store
       if (store.version === 1) {
         for (const role of store.rows.filter(r => r.kind === 'roles')) {
@@ -98,6 +113,31 @@ function load() {
         }
         store.version=3
       }
+      if (store.version === 3) {
+        for (const role of store.rows.filter(r => r.kind === 'roles')) {
+          const menus = new Set(list(role.data.menus))
+          if (!menus.has('cases')) continue
+          const management = ['director', 'lead', 'partner'].includes(role.id) || ['合伙人', '管理合伙人', '高级合伙人'].includes(role.title)
+          if (management) menus.add('firmAnalytics')
+          if (management || ['lawyer', 'reviewer'].includes(role.id)) menus.add('lawyerAnalytics')
+          role.data.menus = [...menus].join('、')
+        }
+        store.version = 4
+      }
+      if (store.version === 4) {
+        for (const role of store.rows.filter(r => r.kind === 'roles' && ['director','system'].includes(r.id))) {
+          const keys = list(role.data.menus)
+          if (keys.includes('rules') && !keys.includes('dictionaries')) {
+            role.data.menus += '、dictionaries'
+            const matrix = JSON.parse(role.data.pageOps || '{}')
+            if (matrix.rules) role.data.pageOps = JSON.stringify({...matrix, dictionaries:matrix.rules})
+          }
+        }
+        store.version = 5
+      }
+      for (const r of store.rows)
+        if (r.kind === 'intake' && r.data.materials && !('contractFiles' in r.data))
+          Object.assign(r.data, intakeFiles(r.data))
       return store
     }
   } catch {}
@@ -121,7 +161,7 @@ function path(page: string, params?: Data) {
   const qs = new URLSearchParams(params).toString()
   return '/' + (g?.id || 'work') + '/' + page + (qs ? '?' + qs : '')
 }
-type LiveSession = { initial: LiveView; id: string; logout: () => Promise<void>; accounts: boolean; permissions: string[] }
+type LiveSession = { initial: LiveView; id: string; logout: (allDevices?:boolean) => Promise<void>; accounts: boolean; permissions: string[] }
 function Shell({ live }: { live?: LiveSession }) {
   const { dark, material } = useAppearance()
   const { token } = theme.useToken()
@@ -130,6 +170,8 @@ function Shell({ live }: { live?: LiveSession }) {
   const searchField = useRef<InputRef>(null)
   const resultList = useRef<HTMLDivElement>(null)
   const writing = useRef(false)
+  const mounted=useRef(true)
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
   const pending = useRef<{ signature: string; id: string } | undefined>(undefined)
   async function refresh() {
     const updated = await fetchWorkspace()
@@ -151,7 +193,7 @@ function Shell({ live }: { live?: LiveSession }) {
     [pid, setPerson] = useState(() => live?.id || localStorage.getItem(IDENTITY) || 'p1'),
     [hash, setHash] = useState(window.location.hash),
     [editor, setEditor] = useState<EditorState & { session: number }>(),
-    [detail, setDetail] = useState(''),
+    [detail, setDetail] = useState<string>(),
     [action, setAction] = useState<{ id: string; name: string }>(),
     [identity, setIdentity] = useState(false),
     [guide, setGuide] = useState(false),
@@ -163,6 +205,7 @@ function Shell({ live }: { live?: LiveSession }) {
   const p =
       get(s, pid)?.status === '启用' ? get(s, pid)! : of(s, 'people').find((x) => x.status === '启用')!,
     auth = access(s, p)
+  if(timelineAvailable(auth.menus))auth.menus.add('caseTimeline')
   const [location, qs] = hash.replace(/^#/, '').split('?'),
     page = location?.split('/').filter(Boolean).at(-1) || 'home',
     query = new URLSearchParams(qs),
@@ -172,7 +215,7 @@ function Shell({ live }: { live?: LiveSession }) {
     const nav = () => {
       setHash(window.location.hash)
       setEditor(undefined)
-      setDetail('')
+      setDetail(undefined)
       setAction(undefined)
     }
     const sync = (e: StorageEvent) => {
@@ -209,7 +252,7 @@ function Shell({ live }: { live?: LiveSession }) {
       if (document.hidden || writing.current) return
       try {
         const update = await fetchWorkspace()
-        if (active && !writing.current && update.revision !== remote?.revision) {
+        if (active && !writing.current && JSON.stringify(update) !== JSON.stringify(remote)) {
           setRemote(update)
           setStore(update.store)
         }
@@ -217,17 +260,21 @@ function Shell({ live }: { live?: LiveSession }) {
         if (e instanceof ApiError && e.status === 401) window.location.reload()
       }
     }
-    const interval = window.setInterval(poll, 15000)
+    window.addEventListener('focus',poll)
+    window.addEventListener('hashchange',poll)
+    document.addEventListener('visibilitychange',poll)
     return () => {
       active = false
-      window.clearInterval(interval)
+      window.removeEventListener('focus',poll)
+      window.removeEventListener('hashchange',poll)
+      document.removeEventListener('visibilitychange',poll)
     }
   }, [live, editor, action, detail, remote])
   function go(key: string, params?: Data) {
     if (dirtyFlow.current && !window.confirm('放弃尚未保存的更改？')) return
     window.location.hash = path(key, params)
     setSearch(false)
-    setDetail('')
+    setDetail(undefined)
     setEditor(undefined)
     setAction(undefined)
   }
@@ -256,7 +303,7 @@ function Shell({ live }: { live?: LiveSession }) {
         if (recordKind === 'applications') dest = 'approval'
         if (command.type === 'save') dest = moduleFor(command.kind)
         if (recordKind === 'tasks') dest = 'approval'
-        if (['登记收押', '登记减免','收取归档保证金'].includes(command.action || '')) dest = 'finance'
+        if (['登记收押', '登记减免','收取归档保证金','结清历史押金'].includes(command.action || '')) dest = 'finance'
         const signature = JSON.stringify([dest, command])
         if (pending.current?.signature !== signature) {
           if (command.send || command.type==='launch' || command.action==='提交审批' ||
@@ -266,15 +313,29 @@ function Shell({ live }: { live?: LiveSession }) {
           }
           pending.current = { signature, id: crypto.randomUUID() }
         }
-        await postCommand(dest || '', remote.revision, pending.current.id, command)
-        await refresh()
+        const id=pending.current.id
+        const progress=await postCommand(dest || '',id,command)
         pending.current = undefined
-        if (success) void message.success(success)
+        if (progress) {
+          void message.info(progressText(progress),6)
+          void followCommand(progress,()=>commandProgress(dest || '',id),()=>mounted.current).then(async result=>{
+            if(!result)return
+            if(result.status==='completed') void message.success('审批服务已处理本次请求')
+            else void message.warning(progressText(result),8)
+            if (!writing.current) await refresh().catch(()=>{})
+          })
+        } else if (success) void message.success(success)
+        await refresh().catch(()=>{void message.info('操作已提交，请刷新查看最新状态')})
         return true
       } catch (e) {
         if (e instanceof ApiError) {
-          pending.current = undefined
-          if (e.status === 409) await refresh()
+          if(e.status===409 && e.message.includes('审批请求已入队')) {
+            void message.info(e.message)
+            await refresh().catch(()=>{})
+            return true
+          }
+          if (e.status<500 && e.status!==408) pending.current = undefined
+          if (e.status === 409) await refresh().catch(()=>{})
         }
         void message.error((e as Error).message)
         return false
@@ -344,7 +405,7 @@ function Shell({ live }: { live?: LiveSession }) {
     setPerson(id)
     localStorage.setItem(IDENTITY, id)
     setIdentity(false)
-    setDetail('')
+    setDetail(undefined)
     setEditor(undefined)
     setAction(undefined)
     go('home')
@@ -394,25 +455,31 @@ function Shell({ live }: { live?: LiveSession }) {
             auth.menus.has(x.kind) &&
             canSee(s, p, x) &&
             x.status !== '已删除' &&
-            (x.title + x.id).includes(word),
+            [x.title, x.id, x.data.intakeNo, x.data.caseNo].some(value => value?.includes(word)),
         )
         .slice(0, 8)
     : []
   const results = [
     ...navSearch.map(([key,title]) => ({ key: 'page-' + key, title, meta: '菜单', select: () => go(key) })),
-    ...recordSearch.map(r => ({ key: 'record-' + r.id, title: r.title, meta: r.id, select: () => open(r) })),
+    ...recordSearch.map(r => ({ key: 'record-' + r.id, title: r.title, meta: recordNumber(s,r), select: () => open(r) })),
   ]
   const highlighted = Math.min(resultIndex, results.length - 1)
   const home = page === 'home',
     title = pages[page] || '页面未找到'
+  useEffect(() => {
+    document.title = title + ' · LesDesk'
+    return () => { document.title = 'LesDesk · 律所工作台' }
+  }, [title])
   const firmName = remote?.firmName || '明衡律师事务所'
+  const horizon = material === 'horizon'
   return (
     <DemoContext.Provider
       value={{ firmName, live: !!live, s, p, page, query, go, open, edit, act, commit, refresh }}
     >
+      <WorkspaceSkipLink />
       <ProLayout
         className="lex-workbench"
-        title="LexDesk"
+        title="LesDesk"
         logo={
           <span className="brand-symbol">
             <BankOutlined />
@@ -425,17 +492,22 @@ function Shell({ live }: { live?: LiveSession }) {
         fixSiderbar
         collapsed={menuCollapsed}
         onCollapse={setMenuCollapsed}
-        siderWidth={218}
+        siderWidth={horizon ? 216 : 218}
+        collapsedButtonRender={horizon ? false : undefined}
+        menuContentRender={horizon ? (props) =>
+          <HorizonNav key={page} routes={routes} current={path(page)}
+            compact={!!props.collapsed && !props.isMobile} unread={unread}
+            onNavigate={() => { if (mobile) setMenuCollapsed(true) }} /> : undefined}
         route={{ routes }}
         location={{ pathname: group ? path(page) : '/work/home' }}
         menu={{ locale: false }}
-        menuItemRender={(item, dom) => <a href={'#' + item.path}>{dom}</a>}
+        menuItemRender={(item, dom) => <a href={'#' + item.path} aria-current={item.path === path(page) ? 'page' : undefined}>{dom}</a>}
         menuHeaderRender={logo => (
-          <button className="nav-brand" aria-label="LexDesk 工作台" onClick={() => {
+          <button className="nav-brand" aria-label="LesDesk 工作台" onClick={() => {
             if (mobile) setMenuCollapsed(true)
             go('home')
           }}>
-            {logo}<span>LexDesk</span>
+            {horizon ? <span aria-hidden="true" className="hz-mark" /> : logo}<span>LesDesk</span>
           </button>
         )}
         breadcrumbRender={false}
@@ -463,6 +535,11 @@ function Shell({ live }: { live?: LiveSession }) {
             <WorkspaceToolbar>
               {mobile && <Button className="workspace-menu-trigger" type="text" aria-label="打开导航菜单"
                 aria-expanded={!menuCollapsed} icon={<MenuOutlined />} onClick={() => setMenuCollapsed(false)} />}
+              {horizon && !mobile && <Button className="hz-fold" type="text"
+                aria-label={menuCollapsed ? '展开导航' : '收起导航'}
+                icon={menuCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={() => setMenuCollapsed(!menuCollapsed)} />}
+              {horizon && !editingLayout && <div className="hz-crumb"><span>{firmName}</span><RightOutlined /><strong>{title}</strong></div>}
               {editingLayout && screens.xl && <div className="designer-toolbar-host" ref={setToolbarHost} />}
               <div className="workspace-account" role="group" aria-label="个人工具">
                 <ThemeMenu />
@@ -482,15 +559,19 @@ function Shell({ live }: { live?: LiveSession }) {
                   <Button
                     type="text"
                     aria-label="全局搜索"
+                    className={horizon && !editingLayout ? 'hz-search' : undefined}
                     icon={<SearchOutlined />}
                     onClick={() => {
                       setWord('')
                       setResultIndex(-1)
                       setSearch(true)
                     }}
-                  />
+                  >{horizon && !editingLayout && !mobile && <><span>搜索菜单、业务记录</span><kbd>Ctrl K</kbd></>}</Button>
                 </Tooltip>
-                <Tooltip title="消息中心">
+                {horizon && !editingLayout && page !== 'launch' && auth.menus.has('launch') &&
+                  <Button type="primary" className="hz-launch" aria-label="发起申请" icon={<PlusOutlined />}
+                    onClick={() => go('launch')}>{mobile ? null : '发起申请'}</Button>}
+                {(!horizon || auth.menus.has('messages')) && <Tooltip title="消息中心">
                   <Button
                     aria-label="消息中心"
                     type="text"
@@ -501,25 +582,18 @@ function Shell({ live }: { live?: LiveSession }) {
                     }
                     onClick={() => go('messages')}
                   />
-                </Tooltip>
-                <button
-                  className="profile"
-                  aria-label={live ? '退出登录' : '切换演示身份'}
-                  onClick={() => {
-                    if (live) {
-                      modal.confirm({ title: '退出登录？', okText: '退出', onOk: live.logout })
-                      return
-                    }
-                    setIdentityQ('')
-                    setIdentity(true)
-                  }}
-                >
-                  <Avatar size={30}>{p.title.slice(-2, -1)}</Avatar>
-                  <span>{p.title}</span>
-                  <DownOutlined />
-                </button>
+                </Tooltip>}
+                <WorkspaceAccountMenu name={p.title} demo={!live} onAction={(allDevices) => {
+                  if (live) {
+                    modal.confirm({ title: allDevices?'退出所有设备？':'退出本机登录？', okText: '退出', onOk: () => live.logout(allDevices) })
+                    return
+                  }
+                  setIdentityQ('')
+                  setIdentity(true)
+                }} />
               </div>
             </WorkspaceToolbar>
+            <WorkspaceStart title={title} />
             <Suspense key={page} fallback={<Skeleton active />}>
               <div className="workspace-view" role="region" aria-label={title}>
               {!pages[page] ? (
@@ -536,7 +610,6 @@ function Shell({ live }: { live?: LiveSession }) {
                 />
               ) : live && page === 'people' && p.data.accountManager === '是' ? (
                 <PeoplePanel
-                  workspace={s}
                   embedded
                   onSaved={() => {
                     void refresh()
@@ -546,6 +619,8 @@ function Shell({ live }: { live?: LiveSession }) {
                 <Result status="403" title="人员账号管理需要人员管理授权" />
               ) : home ? (
                 <Home />
+              ) : page === 'caseTimeline' ? (
+                <CaseTimeline key={p.id}/>
               ) : page === 'tools' ? (
                 <OfficeTools key={p.id}/>
               ) : ['projects','projectStats','projectTasks'].includes(page) ? (
@@ -559,9 +634,11 @@ function Shell({ live }: { live?: LiveSession }) {
                   {key:'business',label:'业务权限角色',children:<Ledger key={p.id + hash} />},
                   {key:'routing',label:'审批角色与成员',children:<RolesPanel onSaved={() => void refresh()} />},
                 ]}/>
+              ) : page === 'dictionaries' ? (
+                <DictionaryPanel />
               ) : page === 'forms' ? (
                 live && live.permissions.some(p => ['flows.edit','flows.publish'].includes(p))
-                  ? <FormDesigner permissions={live.permissions} dirtyRef={dirtyFlow}/>
+                  ? <FormDesigner permissions={live.permissions} dirtyRef={dirtyFlow} store={s}/>
                   : <Result status="403" title="表单设计需要流程配置授权" />
               ) : live && page === 'flows' ? (
                 <FlowCatalogPage permissions={live.permissions} dirtyRef={dirtyFlow} />
@@ -571,6 +648,8 @@ function Shell({ live }: { live?: LiveSession }) {
                 <Permissions />
               ) : page === 'messages' ? (
                 <Messages />
+              ) : page === 'firmAnalytics' || page === 'lawyerAnalytics' ? (
+                <Analytics key={p.id + page} page={page} />
               ) : page === 'business' || page === 'financial' ? (
                 <Reports key={page} />
               ) : (
@@ -593,9 +672,9 @@ function Shell({ live }: { live?: LiveSession }) {
         />
       )}
       <Suspense fallback={null}>
-        <OverlayPresence key={'detail-' + p.id + page} value={detail || undefined}>{(id, motion) => {
+        <OverlayPresence key={'detail-' + p.id + page} value={detail}>{(id, motion) => {
           const row = get(s, id)
-          return row && row.status !== '已删除' && <Detail key={id} row={row} {...motion} close={() => setDetail('')} />
+          return row && row.status !== '已删除' && <Detail key={id} row={row} {...motion} close={() => setDetail(undefined)} />
         }}</OverlayPresence>
         <OverlayPresence key={'edit-' + p.id + page} value={editor}>{(state, motion) => (
           <Editor key={state.session} state={state} {...motion} close={() => setEditor(undefined)} />
@@ -696,7 +775,7 @@ function Connected({
   accounts, permissions,
 }: {
   id: string
-  logout: () => Promise<void>
+  logout: (allDevices?:boolean) => Promise<void>
   accounts: boolean
   permissions: string[]
 }) {

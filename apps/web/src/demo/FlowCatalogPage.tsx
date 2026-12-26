@@ -1,3 +1,4 @@
+import { useTableDensity } from '../TableDensity'
 import { RecordDrawer, RecordSections } from './RecordLayout'
 import { RecordHeader } from './RecordHeader'
 import { DeleteButton } from './DeleteButton'
@@ -8,12 +9,14 @@ import { useEffect, useState, type RefObject } from 'react'
 import FlowPanel, { type FlowCatalog, type FlowTarget } from '../config/FlowPanel'
 import FlowDetails, { type FlowEdition } from '../config/FlowDetails'
 import { configApi, problem } from '../config/api'
-import { list, specs, type Row } from './catalog'
+import { list, processNames, specs, type Row } from './catalog'
 import { useDemo } from './context'
 import { exportLedger } from './ledgerQuery'
 import { access, allowed, label, projected } from './model'
 import { businessDiagram } from '../config/businessDiagram'
 import { buttons } from '../domain/operations'
+
+const customBusiness = '自定义申请'
 
 type CatalogRow = {
   key: string
@@ -27,11 +30,12 @@ type CatalogRow = {
 } & ({ graph: true; id: string; graphActive: number; source?: Row } | { graph: false; template: Row })
 
 export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions: string[]; dirtyRef: RefObject<boolean> }) {
+  const density = useTableDensity()
   const { s, p, go, act, refresh, query } = useDemo()
   const { message } = App.useApp()
   const canDesign = permissions.includes('flows.edit')
   const canReadGraphs = canDesign || permissions.includes('flows.publish')
-  const [catalog, setCatalog] = useState<FlowCatalog>({ flows: [], roles: [] })
+  const [catalog, setCatalog] = useState<FlowCatalog>({ flows: [], roles: [], builtInBusinesses: [] })
   const [target, setTarget] = useState<FlowTarget>()
   const [loading, setLoading] = useState(canReadGraphs)
   const [error, setError] = useState('')
@@ -80,7 +84,10 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
   const rows = [...graphs, ...templates]
   const matches = rows.filter(r => (!business || r.business === business) &&
     (r.name + r.business + r.teams).toLowerCase().includes(word.trim().toLowerCase()))
-  const types = canDesign ? [...specs.flows.fields.find(f => f.key === 'process')!.options!, '自定义申请'] : []
+  const builtInBusinesses = catalog.builtInBusinesses ?? [
+    ...new Set([...(specs.flows.fields.find(f => f.key === 'process')?.options ?? []), processNames.deposits, processNames.opinions]),
+  ]
+  const types = [...builtInBusinesses, customBusiness]
 
   const detailRoles = catalog.roles.length ? catalog.roles : s.rows.filter(r => r.kind === 'roles')
     .map(r => ({id:r.id, businessKey:r.id, name:r.title}))
@@ -105,14 +112,15 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
     else if (canDesign && !row.historical) setTarget({kind:'new',business:row.business,
       initial:{name:row.name,graph:businessDiagram(row.template,catalog.roles)}})
   }
-  function create() {
+  function create({name}: {name?: string}) {
     setCreating(false)
-    setTarget({kind:'new',business:newBusiness,tiered})
+    setTarget({kind:'new',business:newBusiness,tiered,name:name?.trim()})
   }
   const columns: ProColumns<CatalogRow>[] = [
     { title: '流程名称', dataIndex: 'name', render: (_, r) =>
       <button className="record-link" onClick={() => showDetails(r)}>{r.name}</button> },
     { title: '适用业务', dataIndex: 'business', width: 110 },
+    { title: '流程类型', key: 'type', width: 105, render: (_, r) => r.business === customBusiness ? '自定义' : '系统内置' },
     { title: '适用团队', dataIndex: 'teams', ellipsis: true },
     { title: '生效版本', key: 'version', width: 110, render: (_, r) => r.active ? 'V' + r.active : '—' },
     { title: '状态', key: 'status', width: 160, render: (_, r) => <Space size={4} wrap>
@@ -139,8 +147,8 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
   return <>
     {error && <Alert type="error" showIcon title={'流程图加载失败：' + error}
       action={<Button size="small" onClick={() => setRetry(n => n + 1)}>重试</Button>}/>}
-    <ProTable<CatalogRow> rowKey="key" headerTitle="流程列表" dataSource={matches} loading={loading}
-      columns={columns} search={false} options={false} scroll={{x: 780}} pagination={{defaultPageSize: 10, showSizeChanger: true}}
+    <ProTable<CatalogRow> size={density.size} rowKey="key" headerTitle="流程列表" dataSource={matches} loading={loading}
+      columns={columns} search={false} options={false} scroll={{x: 885}} pagination={{defaultPageSize: 10, showSizeChanger: true}}
       toolbar={{ filter: <Space wrap>
         <Input allowClear aria-label="搜索流程" placeholder="搜索流程名称或团队" prefix={<SearchOutlined />}
           value={word} onChange={e => setWord(e.target.value)} />
@@ -148,22 +156,34 @@ export default function FlowCatalogPage({ permissions, dirtyRef }: { permissions
           options={[...new Set(rows.map(r => r.business))].map(value => ({value,label:value}))} onChange={setBusiness}/>
       </Space> }}
       toolBarRender={() => [
+        density.control,
         allowed(s, p, 'flows', '导出') && <Button key="export" icon={<DownloadOutlined />} onClick={() =>
           void exportLedger('flows', {word,type:business || ''}).catch(e => message.error(problem(e)))}>导出业务模板</Button>,
         canReadGraphs && access(s,p).menus.has('forms') && <Button key="forms" onClick={()=>go('forms')}>表单设计器</Button>,
-        types.length > 0 && <Button key="new" type="primary" icon={<PlusOutlined />} onClick={() => {
+        canDesign && <Button key="new" type="primary" aria-label="新建流程" icon={<PlusOutlined />} disabled={loading || !!error || !builtInBusinesses.length} onClick={() => {
           setNewBusiness(business && types.includes(business) ? business : types[0])
           setTiered(false)
           setCreating(true)
         }}>新建流程</Button>,
       ]}/>
-    <RecordDrawer open={creating} title="新建流程" onClose={()=>setCreating(false)}
-      footer={<Space><Button onClick={()=>setCreating(false)}>取消</Button><Button type="primary" onClick={create}>下一步</Button></Space>}>
-      <RecordHeader title={newBusiness + '审批流程'} status="未保存"/>
-      <RecordSections sections={[{title:'流程设置',content:<Form className="record-form-grid" layout="horizontal" colon={false}>
+    <RecordDrawer open={creating} title="新建流程" destroyOnHidden onClose={()=>setCreating(false)}
+      footer={<Space><Button onClick={()=>setCreating(false)}>取消</Button><Button type="primary"
+        htmlType="submit" form="new-flow">下一步</Button></Space>}>
+      <RecordHeader title={newBusiness === customBusiness ? '自定义流程' : newBusiness + '审批流程'} status="未保存"/>
+      <RecordSections sections={[{title:'流程设置',content:<Form id="new-flow" className="record-form-grid" layout="horizontal"
+        colon={false} onFinish={create}>
         <Form.Item label="适用业务" htmlFor="new-flow-business">
-          <Select id="new-flow-business" virtual={false} value={newBusiness} options={types.map(value => ({value,label:value}))} onChange={setNewBusiness}/>
+          <Select id="new-flow-business" virtual={false} listHeight={400} value={newBusiness} options={[
+            {label:'系统内置',options:builtInBusinesses.map(value => ({value,label:value}))},
+            {value:customBusiness,label:customBusiness},
+          ]} onChange={setNewBusiness}/>
         </Form.Item>
+        {newBusiness === customBusiness && <Form.Item label="自定义流程名称" name="name" preserve={false} rules={[
+          {required:true,whitespace:true,message:'请输入自定义流程名称'},
+          {max:80,transform:value => value?.trim(),message:'流程名称最多 80 个字符'},
+        ]}>
+          <Input maxLength={80} placeholder="请输入流程名称"/>
+        </Form.Item>}
         <Form.Item label="初始审批结构">
           <Radio.Group value={tiered} onChange={e => setTiered(e.target.value)} options={[
             {value:false,label:'单级审批'}, {value:true,label:'按金额分级审批'},

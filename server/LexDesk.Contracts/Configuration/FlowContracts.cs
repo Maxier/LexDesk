@@ -5,7 +5,7 @@ using LexDesk.Entities.Identity;
 namespace LexDesk.Contracts.Configuration;
 
 public sealed record SaveFlowDraft(string? Name, int Revision, FlowGraph? Graph);
-public sealed record PreviewFlow(FlowGraph? Graph, decimal Amount, string? CaseType, string[]? RejectedNodes);
+public sealed record PreviewFlow(FlowGraph? Graph, decimal Amount, string? CaseType, string[]? RejectedNodes, string? LetterStage = null, string? LetterDeposit = null);
 public sealed record PublishFlow(int Revision, bool Intake = false, bool Activate = false);
 
 public sealed class FlowSummary
@@ -22,7 +22,7 @@ public sealed class FlowSummary
     public bool Dirty { get; set; }
 }
 
-public sealed record FlowCatalog(IReadOnlyList<FlowSummary> Flows, IReadOnlyList<NamedOption> Roles);
+public sealed record FlowCatalog(IReadOnlyList<FlowSummary> Flows, IReadOnlyList<NamedOption> Roles, IReadOnlyList<string> BuiltInBusinesses);
 public sealed record FlowDraftView(Guid Id, string Name, int Revision, int Published, bool Dirty, JsonElement Graph);
 public sealed record FlowVersionView(string Name, int Version, JsonElement Graph, DateTimeOffset PublishedAt);
 public sealed record PublishResult(int Version, int Revision);

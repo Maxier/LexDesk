@@ -7,6 +7,7 @@ import {
   Empty,
   Form,
   Input,
+  Modal,
   Select,
   Space,
   Table,
@@ -26,6 +27,10 @@ import { StudioFrame, type StudioApi } from './StudioFrame'
 import { DesignerToolbar } from './DesignerToolbar'
 import { DeleteButton } from '../demo/DeleteButton'
 import { toCanvas, type FormComponent, type FormDesign } from './formCreateModel'
+import type { NativeDesign } from '../domain/applicationForm'
+import type { Store } from '../domain/catalog'
+import { activeValues, dictionaries } from '../domain/dictionaries'
+import { bindChoices, choiceControls, resolveChoices } from '../domain/formDictionaries'
 
 export interface FormSummary {
   id: string
@@ -95,9 +100,11 @@ export function FormBinding({
 export default function FormDesigner({
   permissions,
   dirtyRef,
+  store,
 }: {
   permissions: string[]
   dirtyRef: RefObject<boolean>
+  store: Store
 }) {
   const { message } = App.useApp()
   const frame = useRef<StudioApi | null>(null)
@@ -106,6 +113,11 @@ export default function FormDesigner({
   const [preview, setPreview] = useState(false)
   const [rows, setRows] = useState<FormSummary[]>([])
   const [draft, setDraft] = useState<Draft>()
+  const [binding, setBinding] = useState<NativeDesign>()
+  const sources = dictionaries(store)
+  async function readDesign() {
+    return bindChoices(await frame.current!.read(), draft?.designer?.dictionaryBindings)
+  }
   const [edition, setEdition] = useState<Edition>()
   const [changed, setChanged] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -154,7 +166,7 @@ export default function FormDesigner({
     }
   }
   async function save() {
-    const d = { ...draft!, designer:await frame.current!.read(), layout:null }
+    const d = { ...draft!, designer:await readDesign(), layout:null }
     const { revision } = await configApi<{ revision: number }>(path + '/' + d.id, 'PUT', {
       name: d.name,
       revision: d.revision,
@@ -298,14 +310,38 @@ export default function FormDesigner({
         </div>
         <div className="studio-document-actions">
           {!showingPreview && (versions || <Tag>工作草稿</Tag>)}
+          {canEdit && !showingPreview && <Button disabled={!ready || busy}
+            onClick={() => void run(async () => setBinding(await readDesign()))}>绑定字典</Button>}
           {canEdit && !showingPreview && <Button aria-label="填写预览" icon={<EyeOutlined />} disabled={!ready || busy}
             onClick={() => void run(async () => {
-              setDraft({...draft,designer:await frame.current!.read()})
+              setDraft({...draft,designer:await readDesign()})
               setPreview(true)
             })}><span className="studio-preview-label">填写预览</span></Button>}
           {!showingPreview && draftActions}
         </div>
       </DesignerToolbar>
+      {binding && <Modal open title="绑定字典" width={600} okText="应用" cancelText="取消"
+        onCancel={() => setBinding(undefined)}
+        onOk={() => {
+          modify({designer:bindChoices(binding,binding.dictionaryBindings)})
+          setBinding(undefined)
+        }}>
+        <p>新申请会读取字典中已启用的选项。清除绑定即可使用控件原有选项。</p>
+        {!choiceControls(binding).length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description="请先添加下拉、单选、多选或流程类别字段"/>}
+        <Form layout="vertical">
+          {choiceControls(binding).map(({key,title}) => {
+            const code = binding.dictionaryBindings?.[key]
+            const source = sources.find(d => d.code === code)
+            return <Form.Item key={key} label={title} extra={source && activeValues(source.items).join('、')}>
+              <Select aria-label={title + '关联字典'} allowClear showSearch optionFilterProp="label"
+                value={code} placeholder="使用控件原有选项"
+                options={sources.map(d => ({value:d.code,label:d.title + ' · ' + d.code}))}
+                onChange={value => setBinding({...binding,dictionaryBindings:{...binding.dictionaryBindings,[key]:value}})}/>
+            </Form.Item>
+          })}
+        </Form>
+      </Modal>}
       {!showingPreview && alert}
       {canEdit && <div className="studio-editor-frame" inert={busy || showingPreview || undefined}>
         <StudioFrame key={draft.id} api={frame} mode="editor" components={components}
@@ -317,7 +353,7 @@ export default function FormDesigner({
           <Space>{draftActions}</Space></>}>
         {alert}
         {(displayed.designer || displayed.fields.length) ? <Form className={displayed.designer ? 'designed-form-sheet' : 'editor-section'} key={edition?.version ?? 'draft'} layout="vertical">
-          <FormFields designer={displayed.designer} fields={displayed.fields} layout={displayed.layout} />
+          <FormFields designer={displayed.designer && resolveChoices(store,displayed.designer)} fields={displayed.fields} layout={displayed.layout} />
         </Form> : <Empty description="添加字段后可在此试填" />}
       </DesignedFormDrawer>}
     </div>

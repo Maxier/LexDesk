@@ -1,0 +1,1176 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onPageScroll, onPullDownRefresh, onReachBottom, onShow, onHide, onBackPress } from '@dcloudio/uni-app'
+import { approvalCaption } from '../../../../web/src/domain/approvalJourney'
+import RecordTabs from './RecordTabs.uvue'
+import Workday from './Workday.uvue'
+import { personalApprovals, personalTasks, type DeskItem } from '../../workbench'
+import CaseTimeline from './CaseTimeline.uvue'
+import { caseTimelines, timelineNodes, timelineAvailable, type Relation, type TimelineNode } from '../../../../web/src/domain/caseTimeline'
+import { access, get } from '../../../../web/src/domain/model'
+import { pages } from '../../../../web/src/domain/catalog'
+import DeskIcon from './DeskIcon.uvue'
+import { deadlineGroup, deadlineGroups, byDeadline } from '../../../../web/src/domain/deadlines'
+import { personalIntakeLabel } from '../../../../web/src/domain/intakeForm'
+import { businessIcons, caseNumber, type Receipt } from '../../universe'
+import { launches, officeEntries, records, rowMatches } from '../../office'
+import { appointments, caseTitle, glyph, shiftDay, shortDay, weekOf } from '../../desk'
+import { allowed, label, of } from '../../../../web/src/domain/model'
+import { approvalInfo, appointmentDate, nextEvents } from '../../compact'
+import CalendarDesk from './CalendarDesk.uvue'
+import HoursDesk from './HoursDesk.uvue'
+import SecurityCenter from './SecurityCenter.uvue'
+import type { Screen } from '../../useWorkspace'
+import { themeKey, themes } from '../../../../web/src/domain/appearance'
+import { day } from '../../../../web/src/domain/format'
+import OfficePanel from './OfficePanel.uvue'
+import BusinessEntry from './BusinessEntry.uvue'
+import OpinionPlacement from './OpinionPlacement.uvue'
+import PersonalSettings from './PersonalSettings.uvue'
+import type { Profile } from '../../platform/api'
+import { buttons } from '../../../../web/src/domain/operations'
+import { depositPending,financePending } from '../../../../web/src/domain/matterFlow'
+import { useWorkspace } from '../../useWorkspace'
+import { useDisplay } from '../../useDisplay'
+import { approvals } from '../../business'
+import type { Row } from '../../business'
+
+const {
+  me, store, person, write, showError, organization, department, roles, screen, approvalPage, query, category, unreadOnly, limit,
+  baseList:searchBase, detailOrigin, selected, selectedPage, showRecords, nodeKey, source, form, currentFields, actions, correctable, correctionNote, settlement, conflictReview, archiveItems,
+  fields, attachments, attachmentLabels, related, caseApprovals, todo, initiated, cases, corrections, unread,
+  available, filters, results, startup, processing, error, loginError, loginStatus, username, password, puzzle,
+  puzzleX, note, decision, archiveTicks, action, edit, extension, uploadState,
+  rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, resetPuzzle, signIn,
+  signOut, endSession, pickAction, submitAction, beginCorrection, resubmit, readMessage, preview, transfer, attach,
+  unattach, list,
+} = useWorkspace()
+
+const { systemInsets, largeText, refreshDisplay } = useDisplay()
+// Keep all title actions clear of the native capsule, also on nested screens.
+const belowMenu = computed(()=>systemInsets.value.right>16)
+const headerRight = computed(()=>belowMenu.value?16:systemInsets.value.right)
+const office = ref('')
+const officeTitle = ref('')
+const canDraft=ref(false)
+const hoursDesk=ref<InstanceType<typeof HoursDesk>|null>(null)
+const officePanel = ref<InstanceType<typeof OfficePanel> | null>(null)
+const entries = computed(() => store.value && person.value ? officeEntries(store.value,person.value) : [])
+const hasCalendar = computed(() => entries.value.some(item => item.key === 'calendar'))
+const focusDay = ref(day())
+const today = ref(day())
+const calendar = computed(() => store.value && person.value ? records(store.value,person.value,'calendar') : [])
+const nowTime=ref('')
+const future=computed(()=>nextEvents(calendar.value,today.value,nowTime.value))
+const singleDay=ref(false)
+const caseTab=ref('概况')
+const hasTimeline=computed(()=>!!store.value&&!!person.value&&timelineAvailable(access(store.value,person.value).menus))
+const timelineRole=ref<Relation>('我申请的'),timelineSearch=ref(''),timelineStatus=ref('')
+const timelineId=ref(''),timelineType=ref('')
+const timelineDetail=computed(()=>screen.value==='detail'&&detailOrigin.value==='caseTimeline'&&selectedPage.value==='caseTimeline')
+const lines=computed(()=>store.value&&person.value
+  ?caseTimelines(store.value,person.value,today.value+' '+nowTime.value):[])
+const line=computed(()=>timelineId.value&&(screen.value==='caseTimeline'||timelineDetail.value)
+  ?lines.value.find(c=>c.id===timelineId.value&&c.relations.includes(timelineRole.value)):undefined)
+const nodes=computed(()=>timelineNodes(line.value,timelineType.value))
+const currentNode=computed(()=>line.value?.next?.key===nodeKey.value?line.value.next:nodes.value.find(e=>e.key===nodeKey.value))
+const nodeIndex=computed(()=>nodes.value.findIndex(e=>e.key===nodeKey.value))
+type SwipePoint={clientX:number;clientY:number}
+let swipeStart:SwipePoint|null=null
+function startTimelineSwipe(event:{touches:SwipePoint[]}){
+  const t=event.touches[0]
+  swipeStart=(timelineDetail.value||screen.value==='caseTimeline')&&event.touches.length===1&&t?.clientX<=28
+    ?{clientX:t.clientX,clientY:t.clientY}:null
+}
+function endTimelineSwipe(event:{changedTouches:SwipePoint[]}){
+  const t=event.changedTouches[0],start=swipeStart
+  swipeStart=null
+  if(start&&t&&t.clientX-start.clientX>90&&Math.abs(t.clientY-start.clientY)<55)navigateBack()
+}
+let caseListScroll=0,caseLineScroll=0
+function changeRelation(value:Relation){
+  timelineRole.value=value;timelineSearch.value='';timelineStatus.value='';caseListScroll=0
+}
+function enterTimeline(){
+  changeRelation('我申请的');timelineId.value='';timelineType.value='';nodeKey.value=''
+  go('caseTimeline')
+}
+async function selectMatter(id:string){
+  timelineType.value='';nodeKey.value='';timelineId.value=id
+  caseLineScroll=0
+  await nextTick()
+  uni.pageScrollTo({scrollTop:id?0:caseListScroll,duration:0})
+}
+function openTimelineNode(item:TimelineNode){
+  if(!item||!store.value)return
+  const row=get(store.value,item.rowId)
+  if(!row)return
+  nodeKey.value=item.key
+  openRow(row,'caseTimeline',timelineDetail.value)
+}
+function timelineCase(){
+  const c=store.value&&line.value&&!line.value.limited&&get(store.value,line.value.id)
+  if(c){caseTab.value='概况';openRow(c,'cases')}
+}
+watch([timelineDetail,currentNode],()=>{
+  if(timelineDetail.value&&(!currentNode.value||currentNode.value.rowId!==selected.value?.id))back()
+})
+const receipt=ref<Receipt>()
+const resumeId=ref('')
+const launchCase=ref('')
+function openEvent(r:Row,date:string){
+  focusDay.value=date
+  enterOffice('calendar',r)
+}
+function showRelatedCase(row:Row,documents=false){
+  // A hearing opened from this case already has its detail page on the stack.
+  if(screen.value==='office' && officeOrigin.value==='detail' && selectedPage.value==='cases' && selected.value?.id===row.id){
+    go('detail')
+  }else{
+    openRow(row,'cases')
+  }
+  if(documents) showRecords.value=false
+  caseTab.value=documents?'电子卷宗':'概况'
+}
+const weekStart = computed(()=>weekOf(today.value)[0].date)
+const hoursAvailable = computed(()=>entries.value.some(e=>e.key==='projects'))
+const weeklyHours = computed(()=>store.value && person.value && hoursAvailable.value ? Number(of(store.value,'projectTimes')
+  .filter(r=>r.owner===person.value!.id && r.data.worked>=weekStart.value && r.data.worked<=today.value)
+  .reduce((n,r)=>n+Number(r.data.hours || 0),0).toFixed(2)) : 0)
+const myCases = computed(()=>cases.value.filter(r=>r.data.lawyer===person.value?.id || list(r.data.assistants).includes(person.value?.id || '')))
+const caseFilter=ref('全部')
+const caseStages=['全部','我承办的','待开庭','已结案']
+const searchPage=ref(''),moreOpen=ref(false)
+const searching=computed(()=>!!searchPage.value && searchPage.value===screen.value)
+const personFilter=ref(''), typeFilter=ref('')
+const listOwners=computed(()=>Array.from(new Set(searchBase.value.map(r=>screen.value==='cases'?r.data.lawyer||r.owner:r.owner).filter(Boolean))))
+const ownerNames=computed(()=>['全部',...listOwners.value.map(id=>labelOf(id))])
+const listTypes=computed(()=>['全部',...new Set(searchBase.value.map(r=>r.data.type).filter(Boolean))])
+const focusSearch = ref(false)
+const filterOpen = ref(false)
+const oldFirst=ref(false)
+const overdueOnly = ref(false)
+const filterSummary = computed(() => [
+  typeFilter.value, category.value, personFilter.value ? labelOf(personFilter.value) : '',
+  overdueOnly.value ? '仅看逾期' : '', oldFirst.value ? '最早在前' : ''
+].filter(Boolean).join(' · '))
+function clearFilters() {
+  category.value=''; personFilter.value=''; typeFilter.value=''
+  overdueOnly.value=false; oldFirst.value=false; limit.value=24
+}
+function resetSearch(){
+  query.value=''; searchPage.value=''; focusSearch.value=false; filterOpen.value=false
+  clearFilters()
+}
+function toggleSearch(){
+  focusSearch.value=!searching.value
+  searchPage.value=searching.value?'':screen.value
+  query.value=''; limit.value=24
+}
+function filterState() {
+  return {person:personFilter.value,type:typeFilter.value,category:category.value,
+    overdue:overdueOnly.value,oldFirst:oldFirst.value,limit:limit.value}
+}
+let previousFilters = filterState()
+function showFilters() {
+  previousFilters=filterState()
+  focusSearch.value=false
+  filterOpen.value=true
+}
+function closeFilters(apply=false) {
+  if(!apply){
+    const saved=previousFilters
+    personFilter.value=saved.person; typeFilter.value=saved.type; category.value=saved.category
+    overdueOnly.value=saved.overdue; oldFirst.value=saved.oldFirst; limit.value=saved.limit
+  } else {
+    limit.value=24
+    uni.pageScrollTo({scrollTop:0,duration:0})
+  }
+  filterOpen.value=false
+}
+function launch(fromCase=''){
+  launchCase.value=fromCase
+  moreOpen.value=true
+  uni.pageScrollTo({scrollTop:0,duration:0})
+}
+const dueGroup = (r:Row) => deadlineGroup(r.data.due,today.value,nowTime.value)
+const globalQuery = ref('')
+const officeOrigin = ref<Screen>('home'), secondaryOrigin=ref<Screen>('account')
+const officeRow=ref(''),officeEdit=ref(''),officePage=ref('')
+const passwordVisible = ref(false), remembered = ref(false)
+const localAccountKey='lesdesk.mobile.remembered-account'
+try { username.value=uni.getStorageSync(localAccountKey) || '';remembered.value=!!username.value } catch {}
+const puzzleThumbSize = 28
+function movePuzzle(x: number, released = false) {
+  if (!puzzle.value || processing.value || !Number.isFinite(x)) return
+  puzzleX.value = x
+  if (released) void login()
+}
+// #ifdef H5
+// Some WebViews report the initial range value on touchend. Track the finger
+// against the visible thumb's travel and leave mouse/keyboard to the slider.
+let puzzleDrag: { id: string; left: number; width: number; previous: number } | null = null
+function beginPuzzleDrag() {
+  const rail = document.querySelector('.puzzle-slider')?.getBoundingClientRect()
+  if (!rail || !puzzle.value || processing.value || rail.width <= puzzleThumbSize) return
+  puzzleDrag = { id:puzzle.value.challengeId, left:rail.left + puzzleThumbSize / 2,
+    width:rail.width - puzzleThumbSize, previous:puzzleX.value }
+}
+function dragPuzzle(event: TouchEvent, released = false) {
+  const drag = puzzleDrag
+  if (released) puzzleDrag = null
+  const touch = released ? event.changedTouches[0] : event.touches[0]
+  if (!drag || !touch || !puzzle.value || drag.id !== puzzle.value.challengeId) return
+  const ratio = Math.max(0, Math.min(1, (touch.clientX - drag.left) / drag.width))
+  movePuzzle(Math.round(ratio * (puzzle.value.width - puzzle.value.pieceSize)), released)
+}
+function cancelPuzzleDrag() {
+  if (puzzleDrag && puzzleDrag.id === puzzle.value?.challengeId) puzzleX.value = puzzleDrag.previous
+  puzzleDrag = null
+}
+// #endif
+async function login(){
+  await signIn()
+  if(me.value){
+    passwordVisible.value=false
+    if(remembered.value)uni.setStorageSync(localAccountKey,username.value.trim())
+    else uni.removeStorageSync(localAccountKey)
+  }
+}
+function remember(){remembered.value=!remembered.value;if(!remembered.value)uni.removeStorageSync(localAccountKey)}
+function accountHelp(){uni.showModal({title:'找回账号或密码',content:'请联系本所账号管理员核验身份并重置密码。',showCancel:false})}
+function canEdit(page:string){return !!(store.value && person.value && allowed(store.value,person.value,page,'编辑'))}
+const businessList=computed(()=>[
+  {key:'intake',hint:'案件登记与材料提交'}, {key:'seals',hint:'合同、函件及诉讼文书'},
+  {key:'opinions',hint:'意见书与签章'}, {key:'letters',hint:'律师函、介绍信与所函'},
+  {key:'closing',hint:'正常结案、解除合同与财务核对'}, {key:'files',hint:'纸质目录与电子件登记'}, {key:'archives',hint:'交接纸质卷宗并办理退押'},
+  {key:'loans',hint:'借出纸卷或申请电子阅卷'},
+  {key:'invoices',hint:'费用与开票信息'}, {key:'expenses',hint:'差旅、办案及日常费用'}, {key:'office',hint:'请假和日常办公'}
+].filter(item=>canEdit(item.key)).map(item=>({...item,title:launches[item.key as keyof typeof launches]})))
+const shortcuts=computed(()=>[
+  {key:'intake',title:'受案申请',show:canEdit('intake')},
+  {key:'seals',title:'用印申请',show:canEdit('seals')},
+  {key:'calendar',title:'新建日程',show:hasCalendar.value && canEdit('calendar')},
+  {key:'hours',title:'记录工时',show:hoursAvailable.value},
+].filter(item=>item.show))
+function createBusiness(key:string){
+  moreOpen.value=false
+  if(key==='hours')secondary('hours')
+  else if(key==='calendar')enterOffice('calendar',undefined,'calendar')
+  else enterOffice('launch',undefined,key)
+}
+const accountGroups=computed(()=>{
+  const has=(key:string)=>entries.value.some(e=>e.key===key)
+  return [
+    {name:'个人事务',items:[
+      {key:'initiated',title:'我的申请',hint:initiated.value.filter(r=>r.status==='审批中').length+' 项审批中',show:available.value.has('initiated')},
+      {key:'hours',title:'工时记录',show:hoursAvailable.value},
+      {key:'archives',title:'卷宗档案',show:has('archives')},
+      {key:'messages',title:'消息中心',hint:unread.value?unread.value+' 条未读':'',show:available.value.has('messages')},
+      {key:'security',title:'账户与安全',show:true},
+      {key:'reminders',title:'日程提醒',hint:upcoming.value.length?'未来七天 '+upcoming.value.length+' 项':'',show:hasCalendar.value},
+    ]},
+    {name:'协作',items:entries.value.filter(e=>['directory','projects','clients','documents','finance'].includes(e.key))
+      .map(e=>({key:e.key,title:e.title,show:true,hint:''}))},
+    {name:'偏好设置',items:[
+      {key:'settings',title:'个人资料',show:true},
+      {key:'theme',title:'外观主题',hint:themes.find(t=>t.key===mode.value)?.label,show:true},
+    ]}
+  ].map(g=>({...g,items:g.items.filter(i=>i.show)})).filter(g=>g.items.length)
+})
+const editOnOpen = ref(false)
+function profilePage(edit:boolean) {
+  editOnOpen.value = edit
+  secondary('settings')
+}
+function secondary(key:'settings'|'theme'|'hours'|'security'|'reminders'){secondaryOrigin.value=screen.value;go(key)}
+const upcoming=computed(()=>Array.from({length:7},(_,i)=>shiftDay(today.value,i)).flatMap(date=>
+  appointments(calendar.value,date).filter(r=>Number(r.data.remind)>0).map(row=>({row,date}))))
+function passwordChanged(){endSession();uni.showToast({title:'密码已修改，请重新登录',icon:'none'})}
+function goCases(mine=false){resetSearch();caseFilter.value=mine?'我承办的':'全部';go('cases')}
+function shortcut(key:string){
+  moreOpen.value=false
+  if(key==='initiated')openApproval('initiated')
+  else if(key==='messages'){secondaryOrigin.value=screen.value;go('messages')}
+  else if(key==='settings')profilePage(false)
+  else if(key==='theme'||key==='security'||key==='reminders')secondary(key)
+  else if(key==='cases')goCases()
+  else if(key==='approval')openApproval()
+  else if(key==='calendar')openCalendar()
+  else if(key==='hours')secondary('hours')
+  else if(key==='archives')enterOffice(key)
+  else if(Object.hasOwn(launches,key))enterOffice('launch',undefined,key)
+  else enterOffice(key)
+}
+function openGlobalSearch(){
+  globalQuery.value=''
+  focusSearch.value=true
+  go('search')
+}
+const searchHits=computed(()=>{
+  const word=globalQuery.value.trim().toLowerCase()
+  if(!word || !store.value || !person.value)return []
+  const hits:{row:Row;group:string;page:string;title:string}[]=[]
+  for(const [page,group] of [['cases','案件'],['clients','客户'],['files','文档']]){
+    const rows=page==='cases'?(available.value.has('cases')?cases.value:[]):records(store.value,person.value,page)
+    for(const r of rows){
+      const title=page==='cases'?caseTitle(r):r.title
+      if((page==='cases' && r.data.secret==='密案' ? [title,r.data.caseNo].join(' ').includes(word) :
+        rowMatches(store.value,r,word) || [r.data.client,r.data.opponent,r.data.subject].join(' ').toLowerCase().includes(word))){
+        hits.push({row:r,group,page,title});if(hits.length===30)return hits
+      }
+    }
+  }
+  return hits
+})
+function chooseSearch(hit:{row:Row;page:string}){
+  focusSearch.value=false
+  if(hit.page==='cases')openRow(hit.row,'cases')
+  else enterOffice(hit.page==='files'?'archives':'clients',hit.row,'',hit.page)
+}
+const canWithdraw=computed(()=>!!(store.value&&person.value&&selected.value?.kind==='tasks'&&selectedPage.value==='initiated'&&detailOrigin.value!=='caseTimeline'&&buttons(store.value,person.value,selected.value,'initiated').includes('撤回')))
+async function withdrawApplication(){
+  const task=selected.value
+  if(processing.value||!canWithdraw.value||!task)return
+  const answer=await uni.showModal({title:'撤回这份申请？',content:'当前审批将终止，可以修改后重新提交。',confirmText:'撤回'})
+  if(answer.confirm&&task.id===selected.value?.id&&canWithdraw.value&&await write('approval',{type:'action',id:task.id,action:'撤回',values:{note:'申请人撤回'}})){
+    uni.showToast({title:'申请已撤回',icon:'none'})
+  }
+}
+const shortTime=()=>new Date().toTimeString().slice(0,5)
+async function processDecision(){
+  if(processing.value || !selected.value)return
+  const subject=selected.value.title, choice=action.value,reference=source.value?.data.intakeNo || source.value?.data.no
+  if(await submitAction() && me.value){
+    showReceipt({subject,title:choice==='通过'?'审批已通过':choice==='退补'?'已退回补正':'申请已驳回',action:choice,time:shortTime(),reference})
+  }
+}
+function showReceipt(info:Receipt){receipt.value=info;uni.pageScrollTo({scrollTop:0,duration:0})}
+function exitReceipt(listView=false) {
+  const item=receipt.value
+  receipt.value=undefined
+  if(item?.local && listView){resumeId.value=item.draftId||'';officeEdit.value='intake';return}
+  resetSearch()
+  if(listView)openApproval(item?.action==='申请'?'initiated':item?.action==='通过'?'handled':'pending')
+  else go('home')
+}
+const labelOf=(id:string)=>store.value && id?label(store.value,id):''
+const orderedActions=computed(()=>['拒绝','退补','通过'].filter(a=>actions.value.includes(a)))
+const actionLabel=(choice:string)=>choice==='拒绝'?'驳回':choice==='退补'?'退回补正':choice
+const closedCase=(r:Row)=>['已结案','已解除','已归档','待归档','已关闭'].includes(r.status)
+const hearings=computed(()=>{
+  const dates=new Map<string,{when:string;place:string}>()
+  for(const {date,row} of future.value){
+    if(row.caseId && row.data.type==='开庭' && !dates.has(row.caseId)) dates.set(row.caseId,{
+      when:appointmentDate(date,today.value)+' '+row.data.time+' 开庭',place:row.data.place || ''})
+  }
+  return dates
+})
+const nextHearings=computed(()=>future.value.filter(({row})=>row.data.type==='开庭'))
+const caseEvents=computed(()=>nextHearings.value.filter(e=>e.row.caseId===selected.value?.id))
+const visibleResults = computed(() => {
+  if(screen.value!=='cases' && screen.value!=='approval')return results.value
+  const filtered=results.value.filter(r=>(!personFilter.value || (screen.value==='cases'?r.data.lawyer||r.owner:r.owner)===personFilter.value)
+    && (!typeFilter.value||r.data.type===typeFilter.value))
+  if(screen.value==='approval'){
+    const rows=overdueOnly.value ? filtered.filter(r=>dueGroup(r)==='已逾期') : filtered
+    const ordered=oldFirst.value?[...rows].reverse():[...rows]
+    if(approvalPage.value==='pending')ordered.sort(byDeadline)
+    return ordered
+  }
+  const mine=new Set(myCases.value.map(r=>r.id))
+  return filtered.filter(r=>{
+    if(caseFilter.value==='我承办的')return mine.has(r.id)
+    if(caseFilter.value==='待开庭')return hearings.value.has(r.id)
+    if(caseFilter.value==='已结案')return closedCase(r)
+    if(caseFilter.value==='进行中')return !closedCase(r)
+    return true
+  })
+})
+const caseRows=computed(()=>screen.value==='cases'?visibleResults.value.slice(0,limit.value).map(r=>({
+  r, hearing:hearings.value.get(r.id), tone:closedCase(r)?'slate':r.data.type==='顾问'?'teal':'sky'
+})):[])
+const approvalRows=computed(()=>screen.value==='approval' && store.value ?
+  visibleResults.value.slice(0,limit.value).map(r=>approvalInfo(store.value!,r,today.value,approvalPage.value==='pending',nowTime.value,true)):[])
+const approvalGroups=computed(()=>{
+  const grouped=approvalPage.value==='pending'
+  return (grouped?deadlineGroups:['']).map(title=>({
+    title, urgent:title==='已逾期'||title==='今日截止',
+    count:grouped?visibleResults.value.filter(r=>dueGroup(r)===title).length:visibleResults.value.length,
+    items:approvalRows.value.filter(item=>!grouped||dueGroup(item.row)===title)
+  })).filter(g=>g.items.length)
+})
+const detailInfo=computed(()=>selected.value && store.value ? approvalInfo(store.value,selected.value,today.value,selectedPage.value==='pending',nowTime.value):null)
+const approvalDetail=computed(()=>['pending','handled','initiated'].includes(selectedPage.value))
+const linkedCase=computed(()=>cases.value.find(r=>r.id===source.value?.caseId))
+async function confirmLogout(allDevices=false){const res=await uni.showModal({title:allDevices?'退出所有设备？':'退出本机？',content:allDevices?'当前账号在其他设备的登录也将结束。':'其他设备保持登录。',confirmText:'退出登录'});if(res.confirm)await signOut(allDevices)}
+watch(()=>me.value?.id,()=>{globalQuery.value='';moreOpen.value=false;resetSearch();receipt.value=undefined;singleDay.value=false;launchCase.value="";overdueOnly.value=false;passwordVisible.value=false;focusDay.value=day()})
+// Use only a supplied inline profile photo, never fetch a third-party avatar.
+const avatar=computed(()=>/^data:image\/(?:png|jpeg|webp);base64,/.test(me.value?.avatar||'')?me.value?.avatar:'')
+const mode = computed(()=>themeKey(me.value?.appearance))
+const systemDark = ref(false)
+function detectTheme(){
+  // #ifdef H5
+  systemDark.value=window.matchMedia('(prefers-color-scheme: dark)').matches
+  // #endif
+  // #ifdef MP-WEIXIN
+  systemDark.value=uni.getSystemInfoSync().theme==='dark'
+  // #endif
+}
+const appearance = computed(()=>mode.value==='system' ? (systemDark.value?'dark':'light') : mode.value)
+const skyline=computed(()=>appearance.value==='white' || appearance.value==='light')
+const deskScreen=computed(()=>!moreOpen.value && !receipt.value && ['home','cases','approval','calendar'].includes(screen.value))
+const homeTasks=computed(()=>store.value && person.value
+  ? personalTasks(store.value,person.value,corrections.value) : [])
+const homeApprovals=computed(()=>personalApprovals(todo.value,initiated.value))
+function openDeskItem(item:DeskItem){
+  if(item.page==='calendar')openEvent(item.row,today.value)
+  else if(item.office)enterOffice(item.office,item.row,'',item.page)
+  else openRow(item.row,item.page)
+}
+const navyHeader=computed(()=>!!me.value && !moreOpen.value && !receipt.value &&
+  ((deskScreen.value && appearance.value==='horizon') || (screen.value==='office' && officeTitle.value==='日程详情')))
+// #ifdef MP-WEIXIN
+watch([appearance,navyHeader],([theme,navy])=>{
+  uni.setNavigationBarColor({frontColor:navy || theme==='dark'?'#ffffff':'#000000',
+    backgroundColor:navy?'#0b2346':theme==='dark'?'#09111d':'#ffffff'})
+},{immediate:true})
+// #endif
+function enterOffice(key:string,row?:Row,edit='',page=''){
+  const item=entries.value.find(x=>x.key===key)
+  if(!item || (edit && !canEdit(edit)))return
+  if(screen.value!=='detail' || selectedPage.value!=='cases' || launchCase.value!==selected.value?.id)launchCase.value=''
+  // Replacing the previous panel must not make detail and office point back to each other.
+  if(screen.value==='detail' && detailOrigin.value==='office')detailOrigin.value=officeOrigin.value
+  resumeId.value=''
+  officeOrigin.value=screen.value;officeRow.value=row?.id || '';officeEdit.value=edit;officePage.value=page
+  office.value=key;officeTitle.value=item.title;go('office')
+}
+const correcting=ref<InstanceType<typeof BusinessEntry>|null>(null)
+function navigateBack(){
+  if(processing.value && action.value)return
+  if(receipt.value){exitReceipt();return}
+  if(moreOpen.value){moreOpen.value=false;return}
+  if(filterOpen.value){closeFilters();return}
+  if(searching.value){toggleSearch();return}
+  if(screen.value==='caseTimeline'&&timelineId.value){void selectMatter('');return}
+  if(screen.value==='search'){globalQuery.value='';focusSearch.value=false;go('home');return}
+  if(screen.value==='calendar' && singleDay.value){singleDay.value=false;return}
+  if(screen.value==='detail' && selectedPage.value==='cases' && caseTab.value!=='概况'){caseTab.value='概况';return}
+  if(screen.value==='hours' && hoursDesk.value?.back())return
+  if(screen.value==='correction' && correcting.value?.previous())return
+  if(screen.value==='office'){if(!officePanel.value?.back())go(officeOrigin.value);return}
+  if(['hours','settings','theme','messages','security','reminders'].includes(screen.value)){go(secondaryOrigin.value);return}
+  if(action.value){pickAction('');return}
+  back()
+}
+function updateProfile(value:Profile){
+  me.value=value
+  void reload()
+}
+function openCalendar(date?:string){
+  singleDay.value=false
+  today.value=day()
+  focusDay.value=date || today.value
+  go('calendar')
+}
+let midnightTimer: ReturnType<typeof setTimeout> | undefined
+function stopClock(){clearTimeout(midnightTimer)}
+function updateDay(){
+  stopClock()
+  const current=day()
+  if(focusDay.value===today.value)focusDay.value=current
+  today.value=current
+  const now=new Date()
+  nowTime.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')
+  midnightTimer=setTimeout(updateDay,60050-now.getSeconds()*1000-now.getMilliseconds())
+}
+async function foreground(){
+  refreshDisplay()
+  updateDay();detectTheme()
+  if(me.value && (isMain() || screen.value==='account' || screen.value==='theme'||screen.value==='caseTimeline'||timelineDetail.value)) await reload()
+}
+onShow(foreground)
+onHide(stopClock)
+onUnmounted(stopClock)
+onPullDownRefresh(async()=>{try { await reload() } finally { uni.stopPullDownRefresh() }})
+onReachBottom(() => {
+  if (['cases','approval','messages'].includes(screen.value) && visibleResults.value.length > limit.value) limit.value += 24
+})
+function handleBack(){
+  if(moreOpen.value || receipt.value || filterOpen.value || searching.value || screen.value==='calendar' && singleDay.value){navigateBack();return true}
+  if(isMain())return false
+  navigateBack();return true
+}
+onBackPress(handleBack)
+let listOffset=0
+onPageScroll(({scrollTop})=>{
+  if(screen.value==='caseTimeline'){
+    if(timelineId.value)caseLineScroll=scrollTop
+    else caseListScroll=scrollTop
+  }
+  if((screen.value==='cases'||screen.value==='approval') && !moreOpen.value && !filterOpen.value) listOffset=scrollTop
+})
+watch([screen,singleDay,action,caseTab,moreOpen,()=>selected.value?.id,()=>timelineDetail.value?nodeKey.value:''],async ([current],[previous])=>{
+  const restore = previous==='detail' && (current==='cases'||current==='approval')
+  const scrollTop=restore ? listOffset : current==='caseTimeline'&&previous==='detail'?caseLineScroll:0
+  await nextTick()
+  uni.pageScrollTo({scrollTop,duration:0})
+})
+// #ifdef H5
+const androidPackage = import.meta.env.VITE_LESDESK_ANDROID === '1'
+function serverSettings(){ window.location.href = 'lesdesk://settings' }
+function androidBack(event:Event){ if(me.value && handleBack()) event.preventDefault() }
+if(androidPackage) {
+  watch([navyHeader,appearance],([navy,theme])=>{
+    window.location.href='lesdesk://bars/'+(navy?'navy':'paper')+'?dark='+(theme==='dark'?'1':'0')
+  },{flush:'post'})
+  onMounted(()=>window.addEventListener('lesdesk-back',androidBack))
+  onUnmounted(()=>window.removeEventListener('lesdesk-back',androidBack))
+}
+const media=window.matchMedia('(prefers-color-scheme: dark)')
+onMounted(()=>{detectTheme();media.addEventListener('change',detectTheme);window.addEventListener('focus',foreground)})
+onUnmounted(()=>{media.removeEventListener('change',detectTheme);window.removeEventListener('focus',foreground)})
+// #endif
+// #ifdef MP-WEIXIN
+onMounted(()=>{detectTheme();uni.onThemeChange(detectTheme)})
+onUnmounted(()=>uni.offThemeChange(detectTheme))
+// #endif
+
+const tabs = [
+  { key:'home',label:'工作日',icon:'panels-top-left' },
+  { key:'cases',label:'案件',icon:'briefcase-business' },
+  { key:'new',label:'新建',icon:'plus' },
+  { key:'approval',label:'审批',icon:'clipboard-check' },
+  { key:'calendar',label:'日历',icon:'calendar-days' },
+] as const
+
+function openTab(key:typeof tabs[number]['key']){
+  if(key==='new'){launch();return}
+  resetSearch();caseTab.value='概况'
+  moreOpen.value=false
+  if(key==='calendar')openCalendar()
+  else if(key==='cases')goCases()
+  else if(key==='approval')openApproval()
+  else go(key)
+}
+
+const resolutions = ['排除同名或误判', '确认冲突', '经授权例外放行']
+const approvalTabs = computed(() => approvals.filter(tab => available.value.has(tab.key)))
+const currentList = computed(() => screen.value === 'approval' ? approvalPage.value : screen.value)
+const sectionTitle = computed(() => ({
+  home:'工作日',approval:'审批',cases:'案件',account:'我的账户',messages:'消息',calendar:'日程',hours:'工时记录',settings:'账户设置',theme:'外观主题',security:'安全中心',reminders:'日程提醒',
+  caseTimeline:'案件时间线',
+  detail: timelineDetail.value?(selected.value?.kind==='cashDeposits'?'押金登记':pages[selected.value?.kind||'']||'审批')+'详情':
+    selectedPage.value === 'messages' ? '消息详情' : selectedPage.value === 'cases' ? (caseTab.value==='概况'?'案件详情':caseTab.value) : '审批详情',
+  search:'全局搜索',correction: source.value?.status==='已撤回'?'修改申请':'补正申请',office:officeTitle.value,
+})[screen.value])
+function openApproval(page = 'pending', late=false) {
+  resetSearch();overdueOnly.value=late
+  go('approval')
+  const key = available.value.has(page) ? page : approvalTabs.value[0]?.key
+  if (key) filterApprovals(key)
+}
+
+function visibleMainTab(key: string) {
+  if (key === 'new') return shortcuts.value.length>0 || businessList.value.length>0
+  if (key === 'calendar') return hasCalendar.value
+  if (key === 'cases' || key === 'messages') return available.value.has(key)
+  if (key === 'approval') return approvalTabs.value.length > 0
+  return true
+}
+
+function openTarget(row: Row) {
+  const page = row.kind === 'tasks' ? 'pending' : row.data.caseNo ? 'cases' : 'initiated'
+  openRow(row, page)
+}
+
+function icon(key: string, active = false) {
+  return '/static/icons/' + key + (active ? '-active' : '') + '.png'
+}
+
+function inputValue(event: { detail: { value: string | number } }) {
+  return String(event.detail.value)
+}
+
+function tick(item: string) {
+  archiveTicks.value = archiveTicks.value.includes(item)
+    ? archiveTicks.value.filter(value => value !== item) : [...archiveTicks.value, item]
+}
+
+function isMain() {
+  return !(screen.value==='calendar' && singleDay.value) && tabs.some(tab => tab.key === screen.value)
+}
+
+function listTab(key:string){
+  if(approvalPage.value === key) return
+  resetSearch()
+  filterApprovals(key)
+}
+function selectAccount(){go('account')}
+function dateLabel(date: string) {
+  return date ? date.replace(/,\s*|T/, ' ').slice(0, 16) : ''
+}
+
+function stateTone(status: string) {
+  if (['待补正', '已拒绝', '逾期'].includes(status)) return 'warning'
+  if (['已通过', '已办结', '已归档', '已立案'].includes(status)) return 'success'
+  return 'neutral'
+}
+
+function updateUsername(value: string) {
+  if (username.value.trim() !== value.trim()) {
+    resetPuzzle()
+    loginError.value = ''
+  }
+  username.value = value
+}
+
+function valueLabel(value: unknown) {
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (Array.isArray(value)) return value.filter(item => typeof item === 'string').join('、')
+  return ''
+}
+
+onMounted(start)
+</script>
+
+<template>
+  <view :class="['workspace','theme-'+appearance,{'large-text':largeText}]" :style="{ '--reader-size': systemInsets.size+'px' }">
+    <!-- #ifdef H5 -->
+    <text class="reader-probe" aria-hidden="true">M</text>
+    <!-- #endif -->
+    <view v-if="startup" class="startup" :style="{paddingTop:(systemInsets.top+24)+'px'}">
+      <text class="meta" role="status">正在加载…</text>
+      <view v-for="i in 3" :key="i" class="oa-card placeholder-card" aria-hidden="true">
+        <view class="placeholder-line"></view><view class="placeholder-line short"></view>
+      </view>
+    </view>
+
+    <view v-else-if="!me" class="login" :style="{paddingTop:systemInsets.top?(systemInsets.top+48)+'px':'calc(20px + env(safe-area-inset-top,0px))'}">
+      <view class="login-hero">
+        <image class="court-art" src="/static/universe/headquarters.jpg" mode="aspectFill"/>
+        <view class="focus-shade"></view>
+        <text class="hero-title">LesDesk</text><text class="hero-sub">使用律所账号登录</text>
+      </view>
+      <view class="login-body oa-card"><text class="login-title">账号登录</text>
+        <view class="credential"><image class="small-glyph" :src="glyph('user-round')"/><input class="field-input" :disabled="processing" :value="username" aria-label="账号" placeholder-class="hint-text" placeholder="请输入律所账号" maxlength="128" @input="updateUsername(inputValue($event))"/></view>
+        <view class="credential"><image class="small-glyph" :src="glyph('lock-keyhole')"/><input class="field-input" :disabled="processing" v-model="password" aria-label="密码" :password="!passwordVisible" placeholder-class="hint-text" placeholder="密码" maxlength="1024" confirm-type="go" @confirm="login"/>
+          <button class="icon-button" :aria-label="passwordVisible?'隐藏密码':'显示密码'" @tap="passwordVisible=!passwordVisible"><image class="small-glyph" :src="glyph(passwordVisible?'eye-off':'eye')"/></button></view>
+        <view class="oa-row login-options"><button class="quiet oa-row" @tap="remember"><view :class="remembered?'remember-box checked':'remember-box'">{{ remembered?'✓':'' }}</view><text>记住账号</text></button>
+          <button class="quiet gold" @tap="accountHelp">忘记密码？</button></view>
+        <view v-if="puzzle" class="puzzle">
+          <view class="section-head">
+            <text class="field-label" role="status" aria-live="polite">{{ loginStatus || '拖动滑块对齐拼图，松手自动验证' }}</text>
+            <button class="link" :disabled="processing" @tap="reloadPuzzle">换一张</button>
+          </view>
+          <view class="puzzle-board" :style="{ aspectRatio: puzzle.width + ' / ' + puzzle.height }">
+            <image class="puzzle-background" :src="puzzle.background" mode="scaleToFill" />
+            <image class="puzzle-piece" :src="puzzle.piece" mode="scaleToFill"
+              :style="{ left: (puzzleX / puzzle.width * 100) + '%', top: (puzzle.y / puzzle.height * 100) + '%',
+                width: (puzzle.pieceSize / puzzle.width * 100) + '%', height: (puzzle.pieceSize / puzzle.height * 100) + '%' }" />
+          </view>
+          <!-- #ifdef H5 -->
+          <view class="puzzle-slider" @touchstart.stop.prevent="beginPuzzleDrag" @touchmove.stop.prevent="dragPuzzle($event)"
+            @touchend.stop.prevent="dragPuzzle($event, true)" @touchcancel="cancelPuzzleDrag">
+          <!-- #endif -->
+          <slider :key="puzzle.challengeId" :block-size="puzzleThumbSize" :value="puzzleX" :disabled="processing" :max="puzzle.width - puzzle.pieceSize" active-color="#194775"
+            @changing="movePuzzle(Number($event.detail.value))" @change="movePuzzle(Number($event.detail.value), true)" />
+          <!-- #ifdef H5 -->
+          </view>
+          <!-- #endif -->
+        </view>
+        <text v-if="loginError" class="error-banner" role="alert">{{ loginError }}</text>
+        <button class="primary login-submit" :loading="processing" :disabled="processing" @tap="login">{{ loginStatus || (puzzle?'验证并登录':'登录') }}</button>
+        <!-- #ifdef H5 -->
+        <button v-if="androidPackage" class="link" @tap="serverSettings">服务器地址</button>
+        <!-- #endif -->
+      </view>
+      <view class="login-safety oa-row"><image class="small-glyph" :src="glyph('shield-check')"/><text>请在受信任的设备上登录律所账号</text></view>
+    </view>
+
+    <view v-else :class="['app-shell',moreOpen||receipt?'screen-panel':'screen-'+screen,{'from-path':timelineDetail,'desk-screen':deskScreen}]"
+      @touchstart="startTimelineSwipe" @touchend="endTimelineSwipe" @touchcancel="swipeStart=null"
+      :style="{paddingTop:systemInsets.top?(systemInsets.top+(belowMenu?48:0))+'px':'env(safe-area-inset-top,0px)'}">
+      <view v-if="receipt" class="main-content receipt has-footer">
+        <view class="oa-row"><view class="row-spacer"></view><button class="icon-button" aria-label="关闭回执" @tap="exitReceipt()"><DeskIcon name="x"/></button></view>
+        <view :class="['receipt-mark',{'returned':receipt.action==='退补','rejected':receipt.action==='拒绝'}]">
+          <DeskIcon :name="receipt.action==='拒绝'?'x':receipt.action==='退补'?'corner-down-left':'check'" :size="42"/>
+        </view>
+        <text class="receipt-title">{{ receipt.title }}</text>
+        <text class="meta receipt-note">{{ receipt.local?'草稿保存在本机，尚未提交。':receipt.action==='申请'?(available.has('initiated')?'可在我的申请中查看进度。':'申请已送达。'):'办理结果已提交，可在审批中查看进度。' }}</text>
+        <text v-if="error" class="error-banner">{{ error }}</text>
+        <view class="slip">
+          <text class="section-title">{{ receipt.subject }}</text>
+          <view v-if="receipt.reference" class="kv"><text class="muted">申请编号</text><text>{{ receipt.reference }}</text></view>
+          <view class="kv"><text class="muted">{{ receipt.local?'保存时间':'操作时间' }}</text><text>今天 {{ receipt.time }}</text></view>
+          <view class="kv"><text class="muted">{{ receipt.action==='申请'?'申请人':'操作人' }}</text><text>{{ me.displayName }}</text></view>
+        </view>
+        <view class="slip-actions">
+          <button v-if="receipt.local || (receipt.action==='申请'?available.has('initiated'):visibleMainTab('approval'))" class="primary" @tap="exitReceipt(true)">{{ receipt.local?'继续填写':receipt.action==='申请'?'查看我的申请':receipt.action==='通过'?'查看已办理':'查看其他审批' }}</button>
+          <button class="secondary" @tap="exitReceipt()">返回工作日</button>
+        </view>
+      </view>
+      <view v-else-if="moreOpen" class="main-content launcher">
+        <view class="page-heading"><text class="page-title row-spacer">新建</text>
+          <button class="icon-button" aria-label="关闭新建" @tap="navigateBack"><DeskIcon name="x" :size="22"/></button>
+        </view>
+        <view v-if="shortcuts.length">
+          <text class="desk-section-title oa-row">常用</text>
+          <view class="oa-row launch-grid">
+            <button v-for="item in shortcuts" :key="item.key" class="plain office-shortcut" @tap="createBusiness(item.key)">
+              <view class="launch-tile"><DeskIcon :name="businessIcons[item.key]" :size="26"/></view>{{ item.title }}
+            </button>
+          </view>
+        </view>
+        <view v-if="businessList.length">
+          <text class="desk-section-title oa-row">业务办理</text>
+          <button v-for="item in businessList" :key="item.key" class="plain oa-row menu-item" @tap="createBusiness(item.key)">
+            <DeskIcon :name="businessIcons[item.key]" :size="22"/>
+            <view class="row-copy"><text>{{ item.title }}</text><text class="meta">{{ item.hint }}</text></view>
+            <DeskIcon name="chevron-right" :size="16"/>
+          </button>
+          <button class="plain oa-row menu-item" @tap="moreOpen=false;enterOffice('launch')"><DeskIcon name="folder-open"/><text class="row-spacer">业务草稿及申请</text><DeskIcon name="chevron-right" :size="16"/></button>
+        </view>
+      </view>
+      <template v-else>
+      <view v-if="!isMain() && !action && !(screen==='calendar' && singleDay)" :class="['app-header',{'event-header':screen==='office' && officeTitle==='日程详情'}]">
+        <view class="header-row" :style="{ paddingRight: headerRight + 'px' }">
+          <button class="icon-button back-button" aria-label="返回" @tap="navigateBack"><DeskIcon name="chevron-left" :size="25"/></button>
+          <view v-if="screen==='search'" class="search-wrap row-spacer">
+            <DeskIcon name="search" :size="18"/>
+            <input class="search-input" :focus="focusSearch" @blur="focusSearch=false" v-model="globalQuery"
+              type="text" maxlength="100" confirm-type="search" placeholder-class="hint-text" aria-label="搜索案件、客户或文档"
+              :placeholder="largeText?'全局搜索':'搜索案件、客户或文档'"/>
+            <button v-if="globalQuery" class="icon-button" aria-label="清除搜索" @tap="globalQuery='';focusSearch=true"><DeskIcon name="x" :size="16"/></button>
+          </view>
+          <text v-else :class="['header-title',{'has-control':screen==='account'||screen==='detail'&&selectedPage==='cases'||screen==='office'&&canDraft||timelineDetail||screen==='caseTimeline'&&line}]">{{ sectionTitle }}</text>
+          <button v-if="screen==='caseTimeline' && line && !line.limited" class="icon-button" aria-label="案件详情" @tap="timelineCase"><DeskIcon name="info" :size="22"/></button>
+          <view v-if="timelineDetail && nodeIndex>=0 && nodes.length>1" class="oa-row path-controls">
+            <button class="icon-button" :disabled="nodeIndex===0" aria-label="上一条事项" @tap="openTimelineNode(nodes[nodeIndex-1])"><view class="path-up"><DeskIcon name="chevron-down" :size="19"/></view></button>
+            <button class="icon-button" :disabled="nodeIndex===nodes.length-1" aria-label="下一条事项" @tap="openTimelineNode(nodes[nodeIndex+1])"><DeskIcon name="chevron-down" :size="19"/></button>
+          </view>
+          <button v-if="screen==='office' && officeTitle==='受案申请' && canDraft" class="link" @tap="officePanel?.draft()">存草稿</button>
+          <button v-if="screen==='account'" class="icon-button" aria-label="账户设置" @tap="profilePage(false)"><DeskIcon name="settings" :size="21"/></button>
+          <button v-if="screen==='detail' && selectedPage==='cases'" class="icon-button" aria-label="电子卷宗" @tap="showRecords=false;caseTab='电子卷宗'"><DeskIcon name="folder-open" :size="21"/></button>
+        </view>
+      </view>
+      <view :class="isMain() || screen==='account' || screen==='calendar' ? 'main-content with-tabs' : 'main-content'">
+        <view v-if="deskScreen && screen!=='home'" class="desk-cover" aria-hidden="true">
+          <image v-if="skyline" class="day-skyline" src="/static/universe/skyline.svg" mode="scaleToFill"/>
+          <template v-else>
+            <image class="day-building" src="/static/universe/headquarters.jpg" mode="aspectFill"/>
+            <view class="day-shade"></view>
+          </template>
+        </view>
+        <text v-if="error && !action" class="error-banner">{{ error }}</text>
+        <view v-if="isMain() && (screen==='approval'||screen==='cases')" class="page-heading" :style="{paddingRight:Math.max(0,headerRight-16)+'px'}">
+          <view v-if="searching" class="search-wrap row-spacer">
+            <DeskIcon name="search" :size="18"/>
+            <input class="search-input" :focus="focusSearch" @blur="focusSearch=false" v-model="query" @input="limit=24"
+              type="text" maxlength="100" confirm-type="search" placeholder-class="hint-text" :aria-label="'搜索'+sectionTitle"
+              :placeholder="largeText?'搜索'+sectionTitle:screen==='cases'?'案名、案号或当事人':'单号、标题或类型'"/>
+            <button v-if="query" class="icon-button" aria-label="清除搜索" @tap="query='';focusSearch=true"><DeskIcon name="x" :size="16"/></button>
+          </view>
+          <text v-else class="page-title row-spacer">{{ sectionTitle }}</text>
+          <button v-if="searching" class="quiet" @tap="toggleSearch">取消</button>
+          <button v-else class="icon-button" :aria-label="'搜索'+sectionTitle" @tap="toggleSearch"><DeskIcon name="search" :size="22"/></button>
+          <button class="icon-button" :aria-label="'筛选'+sectionTitle" @tap="showFilters"><DeskIcon :name="screen==='cases'?'sliders-horizontal':'list-filter'" :size="22"/><view v-if="filterSummary" class="red-dot"></view></button>
+        </view>
+        <view v-if="screen==='home'" class="edge-panel">
+          <Workday :today="today" :now="nowTime" :rows="calendar" :username="me.displayName" :avatar="avatar" :right="headerRight" :unread="unread"
+            :skyline="skyline" :tasks="homeTasks" :reviews="homeApprovals" @item="openDeskItem"
+            :messages="available.has('messages')" :calendar="hasCalendar" :pending="available.has('pending')?todo.length:undefined"
+            :matters="available.has('cases')?myCases.length:undefined" :timeline-count="hasTimeline?lines.length:undefined" @timeline="enterTimeline"
+            @calendar="openCalendar" @account="selectAccount"
+            @pending="openApproval()" @matters="goCases(true)" @search="openGlobalSearch" @messages="shortcut('messages')"/>
+        </view>
+        <CaseTimeline v-else-if="screen==='caseTimeline'" :lines="lines" :current="line" :nodes="nodes" :year="today.slice(0,4)"
+          :role="timelineRole" :query="timelineSearch" :status="timelineStatus" :category="timelineType"
+          @select="selectMatter" @node="openTimelineNode" @role="changeRelation" @query="timelineSearch=$event"
+          @status="timelineStatus=$event" @category="timelineType=$event"/>
+        <view v-else-if="screen==='search'" class="rows">
+          <button v-for="hit in searchHits" :key="hit.row.id" class="record-row" @tap="chooseSearch(hit)"><text class="row-copy row-title">{{ hit.title }}</text><text class="meta">{{ hit.group }}</text></button>
+          <view v-if="globalQuery.trim() && !searchHits.length" class="empty">没有找到匹配的记录</view>
+        </view>
+        <CalendarDesk v-else-if="screen==='calendar'" :right="headerRight" :can-create="canEdit('calendar')" :can-message="available.has('messages')" :single="singleDay"
+          @messages="shortcut('messages')" @single="singleDay=$event" @create="enterOffice('calendar',undefined,'calendar')" :rows="calendar" :cases="cases" :date="focusDay" :today="today" @select="focusDay=$event" @open="openEvent" @matter="showRelatedCase($event)"/>
+        <HoursDesk ref="hoursDesk" v-else-if="screen==='hours' && store && person" :s="store" :person="person" :today="today" :busy="processing" :write="write"/>
+        <SecurityCenter v-else-if="screen==='security'" @changed="passwordChanged" @logout="confirmLogout(true)"/>
+        <view v-else-if="screen==='reminders'"><text class="section-title">未来七天的提醒</text>
+          <button v-for="item in upcoming" :key="item.date+item.row.id" class="record-row" @tap="focusDay=item.date;enterOffice('calendar',item.row)">
+            <view class="row-copy"><text class="row-title">{{ item.row.title }}</text><text class="meta">{{ shortDay(item.date) }} {{ item.row.data.time }} · 提前 {{ item.row.data.remind }} 分钟</text></view>›</button>
+          <view v-if="!upcoming.length" class="empty">未来七天暂无已设置提醒的日程</view><button class="secondary section" @tap="openCalendar()">前往日程</button></view>
+        <view v-else-if="screen === 'approval' || screen === 'cases' || screen === 'messages'" class="edge-panel">
+          <view v-if="screen==='cases'||screen==='approval'" class="list-tools">
+            <scroll-view scroll-x :show-scrollbar="false" class="tabs-scroll desk-panel" :scroll-into-view="screen==='cases'?'case-tab-'+caseStages.indexOf(caseFilter):'approval-tab-'+approvalPage">
+              <view v-if="screen==='cases'" class="desk-tabs case-tabs">
+                <button v-for="(c,i) in caseStages" :id="'case-tab-'+i" :key="c" :aria-pressed="caseFilter===c" :class="['plain','desk-tab',{'chosen':caseFilter===c}]" @tap="caseFilter=c;limit=24">{{ c }}{{ c==='全部'?'  '+cases.length:'' }}</button>
+              </view>
+              <view v-else class="desk-tabs">
+                <button v-for="tab in approvalTabs" :id="'approval-tab-'+tab.key" :key="tab.key" :aria-pressed="tab.key===approvalPage" :class="['plain','desk-tab',{'chosen':tab.key===approvalPage}]" @tap="listTab(tab.key)">{{ tab.key==='pending'?'待我审批  '+todo.length:tab.key==='handled'?'已办理':'我发起的' }}</button>
+              </view>
+            </scroll-view>
+            <view v-if="filterSummary || searching" class="oa-row applied-filters desk-panel">
+              <button v-if="filterSummary" class="quiet row-spacer" @tap="showFilters">{{ filterSummary }} · {{ visibleResults.length }} 条</button>
+              <text v-else class="meta row-spacer">搜索结果　{{ visibleResults.length }} 条</text>
+              <button v-if="filterSummary" class="quiet" @tap="clearFilters">清空筛选</button>
+            </view>
+          </view>
+          <view v-else-if="screen==='messages'" class="section-head message-controls">
+            <text class="section-title">{{ unreadOnly?'未读消息':'全部消息' }}</text>
+            <button class="quiet" @tap="unreadOnly=!unreadOnly">{{ unreadOnly?'查看全部':unread+' 条未读' }}</button>
+            <button v-if="unread" class="link" :disabled="processing" @tap="readMessage()">全部标为已读</button>
+          </view>
+          <view v-if="screen==='cases' && !searching && !filterSummary && caseFilter==='全部' && nextHearings.length" class="desk-panel hearings">
+            <view class="oa-row court-head">
+              <DeskIcon name="landmark" :size="18"/><text class="row-spacer">近期庭审</text><text class="meta">{{ nextHearings.length }} 场</text>
+            </view>
+            <button v-for="h in nextHearings.slice(0,2)" :key="h.row.id" class="plain oa-row court-item" @tap="openEvent(h.row,h.date)">
+              <view class="court-time"><text>{{ appointmentDate(h.date,today) }}</text><text>{{ h.row.data.time }}</text></view>
+              <view class="row-copy"><text>{{ h.row.title }}</text><text class="court-address">{{ h.row.data.place || '地点待定' }}</text></view>
+              <DeskIcon name="chevron-right" :size="16"/>
+            </button>
+          </view>
+          <view v-if="screen==='cases' && caseRows.length" class="case-list desk-panel">
+            <view v-if="!searching && !filterSummary" class="desk-section-title oa-row">
+              <text class="row-spacer">{{ caseFilter==='全部'?'最近更新':caseFilter+'案件' }}</text>
+              <text v-if="caseFilter!=='全部'" class="meta">{{ visibleResults.length }} 件</text>
+            </view>
+            <button v-for="item in caseRows" :key="item.r.id" :class="'plain ledger-row case-item tone-'+item.tone" @tap="showRelatedCase(item.r)">
+              <view class="oa-row"><text class="row-spacer">{{ caseTitle(item.r) }}</text><text class="case-status">{{ item.r.status }}</text></view>
+              <text v-if="caseFilter==='待开庭' && item.hearing" class="meta hearing-hint">{{ [item.hearing.when,item.hearing.place].filter(Boolean).join(' · ') }}</text>
+              <text v-else class="meta">{{ [caseNumber(item.r),labelOf(item.r.data.lawyer || item.r.owner)].filter(Boolean).join(' · ') }}</text>
+            </button>
+          </view>
+          <view v-else-if="screen==='approval' && approvalRows.length" class="edge-panel">
+            <view v-for="g in approvalGroups" class="desk-panel approval-group" :key="g.title" :class="{'priority':g.urgent,'past-due':g.title==='已逾期'}">
+              <view v-if="g.title" class="deadline-bar oa-row">
+                <DeskIcon :name="g.urgent?'alarm-clock':g.title==='未设期限'?'inbox':'calendar-clock'" :size="18"/>
+                <text class="row-spacer">{{ g.title }}</text><text class="deadline-count">{{ g.count }} 项</text>
+              </view>
+              <button v-for="a in g.items" :key="a.row.id" :class="['plain','oa-row','approval-item','tone-'+a.tone,{'history-item':approvalPage!=='pending'}]" @tap="openRow(a.row,currentList)">
+                <view class="inbox-icon"><DeskIcon :name="businessIcons[a.kind]||'file-text'"/></view>
+                <view class="row-copy">
+                  <view class="oa-row approval-title">
+                    <text class="row-spacer">{{ a.row.title }}</text>
+                    <text v-if="approvalPage!=='pending'" :class="'badge '+stateTone(a.row.status)">{{ a.row.status }}</text>
+                  </view>
+                  <view v-if="approvalPage==='pending'" class="oa-row approval-summary">
+                    <text class="meta">{{ [a.applicant,a.type].filter(Boolean).join(' · ') }}</text>
+                    <text v-if="a.urgent && a.summary" class="meta">{{ a.summary }}</text>
+                    <text v-if="a.time!==g.title" class="approval-time">{{ a.time }}</text>
+                  </view>
+                  <text v-else class="meta">{{ (approvalPage==='initiated'?a.type:a.applicant)+' · '+a.time }}</text>
+                  <text v-if="a.row.status==='审批中' && a.row.data.node" class="meta approval-node">{{ approvalCaption(a.row) }}</text>
+                </view>
+              </button>
+            </view>
+          </view>
+          <view v-else-if="screen==='messages' && results.length">
+            <button v-for="row in results.slice(0,limit)" :key="row.id" class="plain oa-row message-item" @tap="openRow(row,currentList)">
+              <view class="inbox-icon" :class="{'unread-icon':isUnread(row)}"><DeskIcon :name="row.kind==='tasks'?'clipboard-check':row.kind==='calendar'?'calendar-clock':'bell'"/></view>
+              <view class="row-copy"><view class="oa-row"><text class="row-spacer">{{ row.title }}</text><text class="meta">{{ dateLabel(row.date) }}</text></view>
+                <text class="meta">{{ row.data.content || rowType(row) }}</text>
+              </view>
+            </button>
+          </view>
+          <view v-else-if="screen==='messages'" class="empty">{{ query || category ? '未找到符合条件的记录' : '暂无消息' }}</view>
+          <view v-else class="desk-panel desk-empty">
+            <DeskIcon :name="searching || filterSummary?'file-search':screen==='cases'?'folder-open':'clipboard-check'" :size="30"/>
+            <text>{{ query || filterSummary ? '未找到符合条件的记录' : screen==='cases'?'暂无符合条件的案件':approvalPage==='pending'?'暂无待审批事项':'暂无记录' }}</text>
+          </view>
+
+          <button v-if="visibleResults.length > limit" class="secondary load-more" @tap="limit += 24">查看更多</button>
+        </view>
+
+        <OfficePanel v-else-if="screen==='office' && store && person" ref="officePanel" :office="office" :s="store" :person="person"
+          :visible-cases="available.has('cases')?cases:[]" :initial-case="launchCase" :resume-id="resumeId" @receipt="showReceipt" @matter="showRelatedCase" :initial-day="focusDay" :initial-row="officeRow" :initial-edit="officeEdit" :initial-page="officePage" :busy="processing" :write="write" @title="officeTitle=$event" @draftable="canDraft=$event" @failure="showError" @close="go(officeOrigin)"/>
+        <view v-else-if="screen==='account'">
+          <view class="account-navy">
+            <button class="account-card plain" aria-label="编辑个人资料" @tap="profilePage(true)"><image v-if="avatar" :src="avatar" class="initial" mode="aspectFill"/><view v-else class="initial">{{ me.displayName.slice(0,1) }}</view><view class="row-copy">
+              <text class="detail-heading">{{ me.displayName }}</text><text class="meta">{{ [roles[0] || department,me.teams.join('、') || organization].filter(Boolean).join('   /   ') }}</text>
+            </view><DeskIcon name="badge-check" :size="21"/></button>
+            <view v-if="available.has('cases') || available.has('pending') || hoursAvailable" class="identity-metrics oa-row">
+              <button v-if="available.has('cases')" class="plain" @tap="goCases(true)">{{ myCases.length }}<text class="meta">承办案件</text></button>
+              <button v-if="available.has('pending')" class="plain" @tap="openApproval()">{{ todo.length }}<text class="meta">待我审批</text></button>
+              <button v-if="hoursAvailable" class="plain" @tap="secondary('hours')">{{ weeklyHours }} h<text class="meta">本周工时</text></button>
+            </view>
+          </view>
+          <view v-for="group in accountGroups" :key="group.name" class="account-group">
+            <text class="group-caption">{{ group.name }}</text>
+            <view class="rows">
+              <button v-for="item in group.items" :key="item.key" class="summary-row" @tap="shortcut(item.key)">
+                <DeskIcon :name="businessIcons[item.key] || 'folder-open'" :size="21"/><text class="row-spacer">{{ item.title }}</text>
+                <text class="meta">{{ item.hint }}</text><DeskIcon name="chevron-right" :size="15"/>
+              </button>
+            </view>
+          </view>
+          <button class="secondary logout" :disabled="processing" @tap="confirmLogout(false)">退出本机</button>
+        </view>
+        <PersonalSettings v-else-if="screen==='theme'" :profile="me" theme-only @saved="updateProfile" @failure="showError"/>
+        <view v-else-if="screen==='settings'"><PersonalSettings :profile="me" :edit-on-open="editOnOpen" @saved="updateProfile" @failure="showError"/>
+          <view class="kv-panel section"><view class="kv"><text class="meta">团队</text><text>{{ me.teams.join('、') || '未分配' }}</text></view><view class="kv"><text class="meta">角色</text><text>{{ roles.join('、') || '未分配' }}</text></view></view></view>
+
+        <view v-else-if="screen === 'detail' && selected" class="edge-panel">
+          <template v-if="!action">
+          <view v-if="timelineDetail && currentNode" class="path-summary">
+            <view :class="['path-symbol',{finance:currentNode.category==='财务',archive:currentNode.category==='结案与归档'}]"><DeskIcon :name="currentNode.icon" :size="25"/></view>
+            <text class="detail-heading">{{currentNode.title}}</text>
+            <text v-if="currentNode.amount" class="path-amount">{{currentNode.amount}}</text>
+            <text class="meta">{{currentNode.date}}{{currentNode.time?'　'+currentNode.time:''}}</text>
+            <text v-if="currentNode.subtitle" class="meta">{{currentNode.subtitle}}</text>
+            <text v-if="currentNode.note" class="body-copy">{{currentNode.note}}</text>
+            <text class="meta">{{selected.title}} · {{selected.status}}</text>
+          </view>
+          <view v-else-if="selectedPage==='cases'" class="matter-lead edge-panel">
+            <view class="oa-row"><text class="meta row-spacer">{{ caseNumber(selected) }}</text><text :class="'badge '+stateTone(selected.status)">{{ selected.status }}</text></view>
+            <text class="matter-title">{{ caseTitle(selected) }}</text>
+            <button v-if="caseTab==='概况' && caseEvents.length" class="plain oa-row matter-event" @tap="openEvent(caseEvents[0].row,caseEvents[0].date)">
+              <DeskIcon name="calendar-clock"/><text class="row-spacer">{{ appointmentDate(caseEvents[0].date,today) }} {{ caseEvents[0].row.data.time }} 开庭</text>
+              <text class="event-place">{{ caseEvents[0].row.data.place }}</text><DeskIcon name="chevron-right" :size="16"/>
+            </button>
+          </view>
+          <view v-else-if="approvalDetail && detailInfo" class="approval-heading">
+            <view class="oa-row"><DeskIcon :name="businessIcons[detailInfo.kind]||'file-text'" :size="18"/>
+              <text class="row-spacer">{{ detailInfo.type }}</text><text v-if="actions.length && selected.data.due" class="late">{{ detailInfo.time }}</text>
+              <text v-else>{{ actions.length?'待我审批':selected.status }}</text></view>
+            <text class="detail-heading">{{ selected.title }}</text>
+            <view class="oa-row"><text class="meta row-spacer">{{ [detailInfo.applicant,source?.team?labelOf(source.team):source?.kind==='intake'?personalIntakeLabel:''].filter(Boolean).join(' · ') }}</text><text class="meta">{{ dateLabel(selected.date) }}</text></view>
+          </view>
+          <view v-else class="detail-lead">
+            <text :class="'badge ' + stateTone(selected.status)">{{ selected.status }}</text>
+            <text class="detail-heading">{{ selected.title }}</text>
+            <text class="row-meta">{{ selected.data.caseNo || source?.data.intakeNo || source?.data.caseNo || rowType(selected) }} {{ dateLabel(selected.date) }}</text>
+          </view>
+
+          <RecordTabs v-if="store && person" :s="store" :person="person" :row="selected" :active="showRecords"
+            :documents="selectedPage==='cases'" :in-files="selectedPage==='cases' && caseTab==='电子卷宗'"
+            @change="showRecords=$event" @files="caseTab=$event?'电子卷宗':'概况'"/>
+          <view v-show="!showRecords">
+          <view v-if="selectedPage === 'messages'" class="section">
+            <text v-if="selected.data.content || related?.data.content" class="body-copy">{{ selected.data.content || related?.data.content }}</text>
+            <view class="button-row">
+              <button v-if="isUnread(selected)" class="secondary" :disabled="processing" @tap="readMessage(selected)">标为已读</button>
+              <button v-if="related && related.kind !== 'notices'" class="primary" @tap="openTarget(related)">查看原单</button>
+            </view>
+          </view>
+
+          <view v-else-if="selected.data.historical==='1' && !timelineDetail" class="section">
+            <text class="muted">仅显示您参与的审批轮次。</text>
+          </view>
+          <view v-else-if="selectedPage!=='cases'||caseTab==='概况'" class="section">
+            <view v-if="fields.length || form?.definition.fields?.length || linkedCase" class="kv-panel">
+              <button v-if="linkedCase" class="kv plain full-row" @tap="openRow(linkedCase,'cases')"><text class="muted">关联案件</text><text class="kv-value">{{ caseTitle(linkedCase) }} ›</text></button>
+              <view v-for="field in fields" :key="field.key" class="kv"><text class="muted">{{ field.key==='client' && source?.data.type!=='刑事'?'委托方':field.label }}</text><text class="kv-value">{{ field.value }}</text></view>
+              <view v-for="field in form?.definition.fields || []" :key="field.key" class="kv">
+                <text class="muted">{{ field.label }}</text><text class="kv-value">{{ valueLabel(form?.answers[field.key]) || '—' }}</text>
+              </view>
+            </view>
+          </view>
+
+          <button v-if="canWithdraw" class="secondary section" :disabled="processing" @tap="withdrawApplication">撤回申请</button>
+          <view v-if="source && store && depositPending(source) && actions.includes('通过') && canEdit('deposits')" class="section">
+            <text class="body-copy">请在押金登记表核实到账或减免，再返回此处通过核验。</text>
+            <button class="secondary section" @tap="enterOffice('finance',get(store,source.caseId),'','deposits')">查看本案押金</button>
+          </view>
+          <view v-if="source?.kind==='opinions' && source.status==='审批中'" class="section">
+            <text class="section-title">申请人确认的盖章位置</text>
+            <OpinionPlacement :key="source.id" :record="source.id" :source="source.data.materials" :value="source.data.placement"/>
+          </view>
+          <view v-if="selectedPage==='cases' && caseTab==='电子卷宗' && !attachments.length" class="empty">暂无可查看的卷宗材料</view>
+          <view v-if="attachments.length && (selectedPage!=='cases'||caseTab==='电子卷宗')" class="section">
+            <view class="section-head"><text class="section-title">{{ approvalDetail?'申请附件':'附件' }}</text><text class="muted">{{ attachments.length }} 份</text></view>
+            <view class="rows">
+              <button v-for="key in attachments" :key="key" class="plain oa-row paper-link" @tap="preview(key)">
+                <DeskIcon name="file-text"/><text class="row-spacer">{{ key.split('~')[0] }}</text>
+                <text v-if="attachmentLabels[key]" class="meta">{{ attachmentLabels[key] }}</text><DeskIcon name="chevron-right" :size="16"/>
+              </button>
+            </view>
+          </view>
+          <view v-if="caseApprovals.length && caseTab!=='电子卷宗'" class="section">
+            <view class="section-head"><text class="section-title">关联审批</text></view>
+            <view class="rows">
+              <button v-for="record in caseApprovals" :key="record.id" class="record-row" @tap="openTarget(record)">
+                <view class="row-copy"><text class="row-title">{{ record.title }}</text><text class="row-meta">{{ record.status==='审批中' ? approvalCaption(record) : record.status }}</text></view>
+                <image class="chevron" :src="icon('forward')" mode="aspectFit" />
+              </button>
+            </view>
+          </view>
+
+          </view>
+
+          <button v-if="timelineDetail && line" class="plain path-return" @tap="navigateBack">{{line.title}} · 返回时间线</button>
+          <view v-if="selectedPage==='cases' && detailOrigin!=='caseTimeline'" class="has-footer">
+            <view v-if="caseTab!=='概况'||hoursAvailable||businessList.length" class="button-row sticky-footer">
+              <button v-if="caseTab!=='概况'" class="secondary" @tap="caseTab='概况'">返回案件</button>
+              <template v-else>
+                <button v-if="hoursAvailable" class="secondary" @tap="secondary('hours')">记录工时</button>
+                <button v-if="businessList.length" class="primary" @tap="launch(selected.id)">发起申请</button>
+              </template>
+            </view>
+          </view>
+          </template>
+          <view v-if="actions.length" class="has-footer">
+            <view v-if="!action" class="button-row sticky-footer">
+              <button v-for="choice in orderedActions" :key="choice"
+                :class="choice==='通过'?'primary':choice==='拒绝'?'secondary reject':'secondary'" :disabled="processing" @tap="pickAction(choice)">{{ actionLabel(choice) }}</button>
+            </view>
+            <view v-if="action && detailInfo" class="confirm-page">
+              <view class="oa-row daily-head"><button class="icon-button" aria-label="返回详情" :disabled="processing" @tap="pickAction('')"><DeskIcon name="chevron-left" :size="25"/></button>
+                <text class="row-spacer">{{ action==='通过'?'通过确认':action==='退补'?'退回补正':'驳回申请' }}</text><view class="header-spacer"></view>
+              </view>
+              <view class="slip">
+                <view class="oa-row"><DeskIcon :name="businessIcons[detailInfo.kind]||'file-text'" :size="22"/><text class="row-spacer">{{ selected.title }}</text></view>
+                <text class="meta">{{ [detailInfo.applicant,detailInfo.summary||detailInfo.type,linkedCase?caseTitle(linkedCase):''].filter(Boolean).join('  /  ') }}</text>
+                <text v-for="key in attachments" :key="key" class="meta confirm-file">{{ key.split('~')[0] }}</text>
+              </view>
+              <text class="section-title">{{ action==='退补'?'补正要求 *':action==='拒绝'?'驳回原因 *':conflictReview?'审批意见 *':'审批意见（选填）' }}</text>
+              <textarea class="input textarea" v-model="note" maxlength="1000" placeholder-class="hint-text" :aria-label="action==='退补'?'补正要求':action==='拒绝'?'驳回原因':'审批意见'" :placeholder="action==='退补'?'请说明需要补正的材料':action==='拒绝'?'请说明驳回原因':'填写审批意见'" />
+              <text class="meta counter">{{ note.length }} / 1000</text>
+              <view class="oa-row confirm-hint"><DeskIcon :name="action==='拒绝'?'triangle-alert':'info'" :size="17"/><text class="row-spacer">{{ action==='拒绝'?'驳回将结束本次审批，申请人需重新发起。':action==='退补'?'申请人补齐材料后可以重新提交。':source?.kind==='opinions'?'通过后将按已确认的位置生成盖章 PDF。':'请确认以上申请内容及附件已核对。' }}</text></view>
+              <view v-if="action==='通过' && financePending(source)" class="section">
+                <text class="section-title">收款与退款核对</text>
+                <text class="row-meta">提交时已核销 ¥{{ source?.data.postedFee }}，未收或未退请填 0。</text>
+                <view class="kv"><text>实收律师费（元）</text><input type="digit" v-model="settlement.financeReceived" placeholder="必填"/></view>
+                <view class="kv"><text>应退律师费（元）</text><input type="digit" v-model="settlement.refundDue" placeholder="必填"/></view>
+                <view class="kv"><text>已退律师费（元）</text><input type="digit" v-model="settlement.refundPaid" placeholder="必填"/></view>
+                <view class="kv"><text>退款凭证号</text><input v-model="settlement.refundVoucher" placeholder="发生退款时必填"/></view>
+                <view class="kv"><text>核对说明</text><input v-model="settlement.financeNote" placeholder="收款有差异时必填"/></view>
+              </view>
+              <view v-if="conflictReview">
+                <text class="field-label">利冲处置结论</text>
+                <picker :range="resolutions" @change="decision = resolutions[Number($event.detail.value)]">
+                  <view class="input picker-input"><text>{{ decision || '请选择处置结论' }}</text></view>
+                </picker>
+              </view>
+              <view v-if="archiveItems.length">
+                <text class="field-label">逐项核验归档材料</text>
+                <button v-for="item in archiveItems" :key="item" :class="archiveTicks.includes(item) ? 'chip selected' : 'chip'" @tap="tick(item)">{{ item }}</button>
+              </view>
+              <text v-if="error" class="error-banner">{{ error }}</text>
+              <view class="button-row sticky-footer">
+                <button class="secondary" :disabled="processing" @tap="pickAction('')">取消</button>
+                <button :class="action==='拒绝'?'secondary reject':'primary'" :disabled="processing || ((action!=='通过' || conflictReview) && !note.trim())" :loading="processing" @tap="processDecision">{{ '确认'+actionLabel(action) }}</button>
+              </view>
+            </view>
+          </view>
+
+          <button v-if="correctable && !action" class="primary section" @tap="beginCorrection">{{ source?.status==='已撤回'?'修改并重新提交':'补正并重新提交' }}</button>
+        </view>
+
+        <view v-else-if="screen === 'correction' && source">
+          <view class="detail-lead">
+            <text class="detail-heading">{{ source.title }}</text>
+            <text class="muted">{{ source.status==='已撤回'?'核对申请内容和附件后重新提交。':'按办理意见修改申请并补充材料。' }}</text>
+            <text v-if="correctionNote && source.status==='待补正'" class="body-copy">{{ correctionNote }}</text>
+          </view>
+          <BusinessEntry ref="correcting" v-if="['seals','intake','opinions','office','expenses','closing','archives','letters','loans','invoices'].includes(source.kind) && store && person" :key="source.id" :s="store" :person="person" :kind="source.kind"
+            :existing="source" :busy="processing" :write="write" @failure="showError" @close="go('detail')" />
+          <view v-else class="form-panel section">
+            <text class="field-label">申请标题</text><input class="input" v-model="edit.$title" maxlength="160" />
+            <view v-for="field in currentFields" :key="field.key">
+              <text class="field-label">{{ field.label }}</text>
+              <view v-if="field.type === 'upload'">
+                <view v-for="key in list(edit[field.key])" :key="key" class="attachment-edit">
+                  <button class="link file-link" @tap="preview(key)">{{ key.split('~')[0] }}</button>
+                  <button class="link" :disabled="processing" @tap="unattach(field.key, key)">移除</button>
+                </view>
+                <view class="button-row">
+                  <button class="secondary" :disabled="!!uploadState" @tap="attach(field.key, 'camera')">拍照</button>
+                  <button class="secondary" :disabled="!!uploadState" @tap="attach(field.key, 'album')">相册</button>
+                  <button class="secondary" :disabled="!!uploadState" @tap="attach(field.key, 'file')">文件</button>
+                </view>
+                <view v-if="uploadState?.field === field.key" class="upload-line">
+                  <text class="muted">{{ uploadState.failed ? '上传失败' : '上传中 ' + uploadState.percent + '%' }}</text>
+                  <button v-if="uploadState.failed" class="link" @tap="transfer">重试</button>
+                  <button v-if="uploadState.failed" class="link" @tap="uploadState = null">取消</button>
+                </view>
+              </view>
+              <picker v-else-if="field.options?.length" :range="field.options" @change="edit[field.key] = field.options![Number($event.detail.value)]">
+                <view class="input picker-input"><text>{{ edit[field.key] || '请选择' }}</text></view>
+              </picker>
+              <picker v-else-if="field.type === 'date'" mode="date" :value="edit[field.key]" @change="edit[field.key] = inputValue($event)">
+                <view class="input picker-input"><text>{{ edit[field.key] || '请选择日期' }}</text></view>
+              </picker>
+              <textarea v-else-if="field.type === 'textarea'" class="input textarea" v-model="edit[field.key]" maxlength="4000" />
+              <input v-else class="input" :value="edit[field.key]" maxlength="512" @input="edit[field.key] = inputValue($event)" />
+            </view>
+            <view v-for="field in form?.definition.fields || []" :key="field.key">
+              <text class="field-label">{{ field.label }}</text>
+              <picker v-if="field.options?.length" :range="field.options" @change="extension[field.key] = field.options![Number($event.detail.value)]">
+                <view class="input picker-input"><text>{{ valueLabel(extension[field.key]) || '请选择' }}</text></view>
+              </picker>
+              <textarea v-else-if="field.kind === 'textarea'" class="input textarea" :value="valueLabel(extension[field.key])" maxlength="4000"
+                @input="extension[field.key] = inputValue($event)" />
+              <input v-else class="input" :value="valueLabel(extension[field.key])" maxlength="512"
+                @input="extension[field.key] = inputValue($event)" />
+            </view>
+            <text v-if="form?.definition.designer" class="muted">如需修改设计器表单中的复杂字段，请在网页工作台办理。</text>
+            <text v-if="error" class="error-banner">{{ error }}</text>
+            <button class="primary section" :disabled="processing || !!uploadState" :loading="processing" @tap="resubmit">重新提交</button>
+          </view>
+        </view>
+        <view v-else class="empty"><text>此记录已不可查看，请返回列表。</text></view>
+      </view>
+
+      <view v-if="filterOpen" class="filters-overlay" @tap="closeFilters()" @touchmove.stop.prevent></view>
+      <view v-if="filterOpen" class="filter-sheet" role="dialog" aria-modal="true" :aria-label="sectionTitle+'筛选'">
+        <view class="oa-row sheet-heading">
+          <text class="row-spacer">{{ sectionTitle }}筛选</text>
+          <button class="icon-button" aria-label="关闭筛选" @tap="closeFilters()"><DeskIcon name="x" :size="21"/></button>
+        </view>
+        <scroll-view scroll-y class="filter-body">
+          <picker v-if="screen==='cases'" :range="listTypes" :value="Math.max(0,listTypes.indexOf(typeFilter))" @change="typeFilter=Number($event.detail.value)?listTypes[Number($event.detail.value)]:''">
+            <view class="find-filter"><text>案件类型</text><text>{{ typeFilter||'全部' }} ›</text></view>
+          </picker>
+          <picker :range="['全部',...filters]" :value="filters.indexOf(category)+1" @change="category=filters[Number($event.detail.value)-1]||''">
+            <view class="find-filter"><text>{{ screen==='cases'?'案件状态':'审批类型' }}</text><text>{{ category || '全部' }} ›</text></view>
+          </picker>
+          <picker :range="ownerNames" :value="listOwners.indexOf(personFilter)+1" @change="personFilter=listOwners[Number($event.detail.value)-1]||''">
+            <view class="find-filter"><text>{{ screen==='cases'?'承办律师':'申请人' }}</text><text>{{ personFilter?labelOf(personFilter):'全部' }} ›</text></view>
+          </picker>
+          <view v-if="screen==='approval' && approvalPage==='pending'" class="find-filter">
+            <text>仅看逾期</text><switch :checked="overdueOnly" aria-label="仅看逾期" @change="overdueOnly=$event.detail.value"/>
+          </view>
+          <picker v-if="screen==='approval'" :range="['最新在前','最早在前']" :value="oldFirst?1:0" @change="oldFirst=Number($event.detail.value)===1">
+            <view class="find-filter"><text>{{ approvalPage==='pending'?'同期限排序':'排序' }}</text><text>{{ oldFirst?'最早在前':'最新在前' }} ›</text></view>
+          </picker>
+        </scroll-view>
+        <view class="oa-row sheet-actions">
+          <button class="secondary" @tap="clearFilters">重置</button>
+          <button class="primary" @tap="closeFilters(true)">查看 {{ visibleResults.length }} {{ screen==='cases'?'个案件':'条审批' }}</button>
+        </view>
+      </view>
+
+      <view v-if="isMain() || screen==='account' || screen==='calendar'" class="tab-bar">
+        <button v-for="tab in tabs.filter(item => visibleMainTab(item.key))" :key="tab.key"
+          :class="['tab',{'active-tab':screen===tab.key}]"
+          :aria-label="tab.label+(screen===tab.key?'，已选':'')" @tap="openTab(tab.key)">
+          <view v-if="tab.key==='new'" class="new-tab-box"><DeskIcon name="plus" :size="26"/></view>
+          <template v-else><DeskIcon :name="tab.icon" :size="22"/><text class="tab-label">{{ tab.label }}</text></template>
+        </button>
+      </view>
+      </template>
+    </view>
+  </view>
+</template>
+<style scoped>
+.screen-caseTimeline .app-header,.from-path .app-header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--paper)}
+.from-path,.workspace .from-path .app-header{background:var(--canvas)}
+.from-path .kv-panel,.from-path .rows{background:var(--paper);border-radius:var(--path-radius,17px);padding:0 14px}
+.from-path .header-row{gap:5px}
+.from-path .header-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.from-path .path-controls{background:var(--paper)}
+.path-controls{gap:0;border-radius:var(--path-radius,24px);background:var(--soft)}
+.path-controls button[disabled]{opacity:.3}
+.path-up{transform:rotate(180deg)}
+.path-summary{text-align:center;display:flex;align-items:center;flex-direction:column;gap:7px;padding:12px 20px}
+.path-summary .detail-heading{margin:0;font-size:calc(var(--reader-size)*1.4);font-weight:600}
+.path-symbol{display:flex;align-items:center;justify-content:center;width:54px;height:54px;border-radius:50%;color:var(--cta);background:var(--accent)}
+.path-symbol.finance{background:var(--teal)}
+.path-symbol.archive{background:var(--sub)}
+.path-amount{color:var(--teal);font-size:calc(var(--reader-size)*1.85);font-weight:620;line-height:1.22}
+.workspace .path-return{width:100%;font-size:var(--label);color:var(--accent);min-height:48px;white-space:normal;line-height:1.6;padding:16px}
+</style>

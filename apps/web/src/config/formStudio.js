@@ -36,10 +36,11 @@ window.addEventListener('message', async function connect(event) {
       const styles = getComputedStyle(root)
       const color = name => styles.getPropertyValue('--lex-' + name).trim()
       themeTokens.value = {
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif',
+        fontFamily: 'var(--lex-font)',
         colorPrimary: color('accent'), colorText: color('text'), colorTextSecondary: color('secondary'),
         colorTextPlaceholder: color('secondary'),
-        colorBgContainer: color('surface'), colorBgElevated: color('surface'), borderRadius: 12, borderRadiusLG: 20,
+        colorBgContainer: color('surface'), colorBgElevated: color('surface'), colorBorderSecondary: color('line'),
+        borderRadius: 10, borderRadiusSM: 7, borderRadiusLG: 16, controlHeight: 34,
       }
     }
     applyTheme(input)
@@ -51,6 +52,7 @@ window.addEventListener('message', async function connect(event) {
           components: {
             Input: {colorBgContainer:'var(--glass-sheet)'}, Select: {colorBgContainer:'var(--glass-sheet)'},
             InputNumber: {colorBgContainer:'var(--glass-sheet)'}, DatePicker: {colorBgContainer:'var(--glass-sheet)'},
+            Button: {fontWeight:500, defaultShadow:'none', primaryShadow:'none', dangerShadow:'none'},
           },
         },
       }, {default:render})})

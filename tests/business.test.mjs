@@ -1,31 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
+import { strFromU8, unzipSync } from '../apps/web/node_modules/fflate/esm/index.mjs'
 import { businessDiagram } from '../apps/web/src/config/businessDiagram.ts'
 import { login } from './session.mjs'
+import { exerciseBranches } from './approval-branches.mjs'
 import { fillWorkbook } from './ledger-workbook.mjs'
 
-function sampleContract(pages = 2, pageBytes = 0) {
-  const ids = Array.from({length:pages}, (_,i) => 3 + 2*i)
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [' + ids.map(id=>id+' 0 R').join(' ') + '] /Count ' + pages + ' >>']
-  // Uncompressed page streams keep the archive fixture larger than the former upload limit.
-  let stream = '0 0 m 100 100 l S\n'
-  if (pageBytes) stream += '% scanned page\n'.repeat(Math.ceil(pageBytes / 15))
-  for (const id of ids) objects.push(
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents '+(id+1)+' 0 R >>',
-    '<< /Length '+stream.length+' >>\nstream\n'+stream+'endstream')
-
-  let pdf = '%PDF-1.4\n'
-  const positions = []
-  for (const [i, object] of objects.entries()) {
-    positions.push(pdf.length)
-    pdf += (i + 1) + ' 0 obj\n' + object + '\nendobj\n'
-  }
-  const xref = pdf.length
-  pdf += 'xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n' + positions.map(p => String(p).padStart(10, '0') + ' 00000 n \n').join('')
-  return Buffer.from(pdf + 'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n')
-}
+import { sampleContract } from './pdf-fixture.mjs'
 
 const base = process.env.LEXDESK_URL
 const modules = {
@@ -33,14 +15,15 @@ const modules = {
   cases: 'intake conflicts cases closing',
   clients: 'clients advisers services',
   approval: 'launch pending initiated handled exceptions',
-  letters: 'letters seals issued',
+  letters: 'letters opinions seals issued sealLibrary',
+  projects: 'projects projectTasks projectStats',
   finance: 'contracts receipts invoices deposits expenses shares',
   archives: 'files archives archived loans',
   office: 'directory notices library office',
-  reports: 'business financial',
-  settings: 'people departments roles permissions flows forms rules imports audit',
+  reports: 'firmAnalytics lawyerAnalytics business financial',
+  settings: 'people departments roles permissions flows forms dictionaries rules imports audit',
 }
-test('真实账号通过 API 办理受案、收款、开函、归档、退押和借阅，并验证全部工作区页面', async () => {
+test('真实账号通过 API 办理受案、收款、开函、归档、退押和借阅，并验证全部工作区页面', async t => {
   assert.equal((await fetch(base + '/api/oa/workspace')).status, 401)
   const a = await login('admin', process.env.LEXDESK_CONFIG_TEST_A),
     b = await login('lawyer.b', process.env.LEXDESK_CONFIG_TEST_B)
@@ -68,12 +51,29 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   const team = first.store.rows.find((r) => r.id === me).data.teams.split('、')[0]
   assert.equal(first.store.rows.filter((r) => r.kind === 'intake').length, 0)
   const apply = async (u, module, cmd, status = 204) => {
-    const snapshot = await view(u)
-    const request = { requestId: randomUUID(), revision: snapshot.revision, command: cmd }
+    const request = { requestId: randomUUID(), command: cmd }
     return expect(await u.write('/api/oa/' + module + '/commands', 'POST', request), status)
   }
   const page = async (u, module, key) => expect(await u.get('/api/oa/' + module + '/pages/' + key))
+  const branchCases = new Map([
+    ['代理公函','开函'],['案件归档','归档'],['查阅纸卷','借阅'],['外勤申请','日常申请'],
+    ['合同用印验证','用章'],['服务费票据','开票'],['差旅费','报销'],['新版受案','受案'],
+  ])
   const saved = async (u, module, kind, values, send = false) => {
+    if (branchCases.has(values.title)) {
+      const business = branchCases.get(values.title)
+      branchCases.delete(values.title)
+      await t.test(business + '撤回重提、退补重提、拒绝及旧待办保护', async () => {
+        const title = '分支验证-' + business
+        await apply(u,module,{type:'save',kind,send:true,values:{...values,title}})
+        const source = (await view(u)).store.rows.find(r=>r.kind===kind && r.title===title)
+        assert.ok(source)
+        await exerciseBranches(u,b,source.id,()=>act(u,module,source,'提交审批'), row=>{
+          if (kind==='intake') assert.ok(!row.data.caseNo)
+          if (kind==='letters') assert.ok(!row.data.materials)
+        })
+      })
+    }
     await apply(u, module, { type: 'save', kind, values, send })
     return (await view(u)).store.rows.find(
       (r) => r.kind === kind && (!values.title || r.title === values.title),
@@ -91,16 +91,19 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   for (const [module, keys] of Object.entries(modules))
     for (const key of keys.split(' ')) await page(a, module, key)
   assert.equal((await b.get('/api/oa/settings/pages/roles')).status, 403)
+  assert.equal(Object.hasOwn(first, 'revision'), false)
   const path = '/api/oa/clients/commands',
     request = {
       requestId: randomUUID(),
-      revision: first.revision,
       command: { type: 'save', kind: 'clients', values: { title: '测试委托人', type: '单位', team } },
     }
   assert.equal((await a.get(path, 'POST', request)).status, 400)
   await expect(await a.write(path, 'POST', request), 204)
   await expect(await a.write(path, 'POST', request), 204)
-  assert.equal((await a.write(path, 'POST', { ...request, requestId: randomUUID() })).status, 409)
+  // The same request ID must not accept a different command.
+  assert.equal((await a.write(path, 'POST', {
+    ...request, command: { ...request.command, values: { ...request.command.values, title: '不得用同一编号修改内容' } },
+  })).status, 409)
   assert.equal((await page(a, 'clients', 'clients')).length, 1)
   const upload = async (name, contents = 'QA', type = 'text/plain') => {
     const data = new FormData()
@@ -120,10 +123,10 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   await apply(
     b,
     'cases',
-    { type: 'save', kind: 'intake', values: { title: '非法附件引用', materials: hiddenFile } },
+    { type: 'save', kind: 'intake', values: { title: '非法附件引用', contractFiles: hiddenFile } },
     403,
   )
-  const docs = [key, await upload('会见笔录.txt'), await upload('风险告知.txt')].join('、')
+  const docs = [await upload('会见笔录.txt'), await upload('风险告知.txt')].join('、')
   const date = '2026-11-21'
   const intake = await saved(
     a,
@@ -143,15 +146,19 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
       applied: date,
       signed: date,
       interview: date,
-      materials: docs,
+      contractFiles: key, otherFiles: docs,
       feeBasis: '按委托合同',
     },
     true,
   )
+  assert.equal(intake.data.intakeNo,'（'+intake.date.slice(0,4)+'）鄂三立律民代字第001号')
+  assert.ok(!intake.data.caseNo)
+  assert.equal(intake.data.contractFiles,key)
+  assert.equal(intake.data.otherFiles,docs)
+  assert.equal(intake.data.materials,key+'、'+docs)
   const running = (await page(a, 'approval', 'initiated')).find((r) => r.data.source === intake.id)
   const self = await a.write('/api/oa/approval/commands', 'POST', {
     requestId: randomUUID(),
-    revision: (await view(a)).revision,
     command: { type: 'action', id: running.id, action: '通过' },
   })
   assert.ok(self.status === 400 || self.status === 403)
@@ -170,11 +177,25 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   assert.equal(second.data.version,String(version1.version))
   assert.equal(second.data.node,'收费复核')
   await approval(intake)
-  assert.ok((await page(a, 'cases', 'cases'))[0].data.caseNo)
+  assert.equal((await page(a, 'cases', 'cases'))[0].data.caseNo,intake.data.intakeNo)
+  const draftPrefix = '受案并发校验'
+  await Promise.all(Array.from({length: 8}, (_, i) => apply(i%2 ? a : b, 'cases', {
+    type:'save', kind:'intake', values:{title:draftPrefix+i, type:'民事', team:i%2 ? team : ''},
+  })))
+  const drafts = (await Promise.all([a,b].map(async user => (await view(user)).store.rows
+    .filter(row => row.kind === 'intake' && row.title.startsWith(draftPrefix))))).flat()
+  assert.deepEqual(drafts.map(row => row.data.intakeNo).sort(), Array.from({length:8}, (_, i) =>
+    '（'+intake.date.slice(0,4)+'）鄂三立律民代字第00'+(i+2)+'号'))
+  assert.ok(drafts.every(row => !row.data.caseNo))
   assert.equal((await b.get(filePath)).status, 200)
   await apply(a, 'cases', { type: 'check', values: { client: '另一主体', opponent: '测试委托人' } })
   assert.ok((await view(a)).store.rows.some((r) => r.kind === 'checks' && r.status === '需复核'))
   const caseId = intake.id
+  // A clean firm does not inherit the pilot's numbering, deposit rules or flows.
+  for (const [type,value] of [['函号','测试函'],['档号','测试档'],['首函押金','500'],['文书模板','测试文书']]) {
+    const rule=await saved(a,'settings','rules',{title:'验收'+type,type,value,applies:'全所',effective:'2000-01-01'})
+    await act(a,'settings',rule,'发布版本')
+  }
   const contract = await saved(a, 'finance', 'contracts', {
     title: '委托合同',
     caseId,
@@ -184,32 +205,29 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
     installment: '一期',
     due: date,
   })
-  const receipt = await saved(a, 'finance', 'receipts', {
-    title: '转账',
-    caseId,
-    payer: '测试委托人',
-    amount: '2700',
-    day: date,
-    voucher: 'P-001',
-  })
-  await act(a, 'finance', receipt, '核销分摊', { contract: contract.id, fee: '2200', deposit: '500' })
+  const transfer={title:'转账',caseId,payer:'测试委托人',amount:'2700',day:date,voucher:'P-001'}
+  await apply(a,'finance',{type:'save',kind:'receipts',values:transfer},400)
   for (const id of ['admin', 'finance', 'archivist', 'lead']) {
     const role = (await view(a)).store.rows.find((r) => r.id === id)
-    const { scope, menus, actions, duty, pageOps } = role.data
+    const { menus } = role.data
     await apply(a, 'settings', {
       type: 'save',
       kind: 'roles',
       id,
       // This issuer can use maintained seals on approved contracts but cannot administer the library.
-      values: { title: role.title, status: '启用', scope,
-        menus: id === 'admin' ? menus.split('、').filter(key=>key!=='sealLibrary').join('、') : menus,
-        actions, duty, pageOps, members: other },
+      original:{menus,members:role.data.members || ''},
+      values: { menus: id === 'admin' ? menus.split('、').filter(key=>key!=='sealLibrary').join('、') : menus,
+        members:id==='finance' ? [me,other].join('、') : other },
     })
   }
   const configured = (await expect(await a.get('/api/config/flows'))).roles
-  const originals = (await view(a)).store.rows.filter(r=>r.kind==='flows' && r.data.process!=='受案' && r.status==='已发布')
-  assert.equal(originals.length,8)
-  for (const row of originals) {
+  const receipt=await saved(a,'finance','receipts',transfer)
+  await act(a, 'finance', receipt, '核销分摊', { contract: contract.id, fee: '2200', deposit: '500' })
+  for (const [process,reviewer,nextRole] of [
+    ['开函','admin'],['用章','admin'],['开票','finance'],['归档','admin'],
+    ['报销','lead','finance'],['借阅','archivist'],['日常申请','lead'],['项目审批','lead'],
+  ]) {
+    const row={title:process+'审批流程',data:{process,reviewer,nextRole}}
     const path = '/api/config/flows/' + randomUUID()
     const graph = businessDiagram(row,configured)
     // The two test accounts belong to different teams. Explicitly design cross-team handling.
@@ -225,17 +243,32 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
       title: '代理公函',
       caseId,
       path: '已登记案件',
-      type: '代理公函',
+      type: '案件公函',
+      documentMode:'模板生成',letterFormat:'民事一般格式',
+      representedParty:'原告',plaintiff:'测试委托人',defendingParty:'另一主体',cause:'买卖合同纠纷',
+      letterLawyer:'甲律师',lawyerPhone:'13800000001',
       party: '测试委托人',
-      recipient: '办案单位',
+      recipient: '宜昌市西陵区人民法院',
       copies: '1',
       due: date,
     },
     true,
   )
+  assert.ok(!letter.data.letterNo && !letter.data.materials)
   await approval(letter)
+  const approvedLetter = (await view(a)).store.rows.find(r=>r.id===letter.id)
+  assert.match(approvedLetter.data.letterNo,/鄂三立律民字（\d{4}）第\d{3,}号/)
+  assert.match(approvedLetter.data.materials,/民事一般格式\.docx~/)
+  const word = await a.get('/api/oa/attachments/'+approvedLetter.data.materials.split('~')[1])
+  assert.equal(word.status,200)
+  const xml=strFromU8(unzipSync(new Uint8Array(await word.arrayBuffer()))['word/document.xml'])
+  for (const fragment of [approvedLetter.data.letterNo,approvedLetter.data.letterBody,'宜昌市西陵区人民法院：','律师电话：13800000001。'])
+    assert.ok(xml.includes(fragment),fragment)
+  assert.ok(xml.includes('贵院受理的测试委托人诉另一主体买卖合同纠纷一案，现原告测试委托人委托本所甲律师担任其诉讼代理人。'))
+  assert.equal(xml.match(/律师电话/g)?.length,1)
+  assert.doesNotMatch(xml,/\{\{/)
   await act(a, 'letters', letter, '登记签发')
-  assert.ok((await page(a, 'letters', 'issued')).some((r) => r.data.issuedNo))
+  assert.equal((await page(a,'letters','issued')).find(r=>r.id===letter.id).data.issuedNo,approvedLetter.data.letterNo)
   await saved(a, 'cases', 'closing', {
     caseId,
     type: '正常结案',
@@ -267,34 +300,28 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   )
   assert.equal(archive.data.requiredMaterials,requiredCategories)
   await newArchiveRule('新版民事目录','办结报告、调解书')
-  const archiveTask = (await page(b,'approval','pending')).find(t=>t.data.source===archive.id)
-  await apply(b,'approval',{type:'action',id:archiveTask.id,action:'通过',values:{check:'委托合同、办结报告'}},400)
-  await approval(archive, { check: requiredCategories })
+  await act(a,'finance',intake,'收取归档保证金',{amount:'125',voucher:'ARCH-001'})
+  await approval(archive)
+  const archiveStep = (action,values,status) => apply(b,'archives',{type:'action',id:archive.id,action,values},status)
+  await archiveStep('财务完结归档',{voucher:'提前退款'},400)
+  await archiveStep('确认收到纸质材料',{})
+  await archiveStep('确认档案与领导签字',{check:'委托合同、办结报告',signer:'测试负责人'},400)
+  await archiveStep('确认档案与领导签字',{check:requiredCategories,signer:'测试负责人'})
   const acceptedArchive = (await view(a)).store.rows.find(r=>r.id===archive.id)
   assert.equal(acceptedArchive.data.requiredMaterials,requiredCategories)
   const directory = JSON.parse(acceptedArchive.data.frozen)
   assert.deepEqual(directory.map(row=>row[2]).sort(),requiredCategories.split('、').sort())
   assert.ok(directory.every(([name,version,category,id])=>name===category && version==='1' && id))
-  const refund = await saved(
-    a,
-    'finance',
-    'deposits',
-    { caseId, amount: '500', account: '尾号1234' },
-    true,
-  )
-  await approval(refund)
-  await act(a, 'finance', refund, '登记付款', { voucher: 'R-001' })
+  assert.equal(acceptedArchive.status,'待财务完结')
   const fundRequest={type:'save',kind:'deposits',send:true,values:{caseId,depositType:'归档保证金',amount:'125',account:'尾号8899'}}
   await apply(a,'finance',fundRequest,400)
-  await act(a,'finance',intake,'收取归档保证金',{amount:'125',voucher:'ARCH-001'})
   await apply(a,'finance',{...fundRequest,values:{...fundRequest.values,depositType:'公函押金'}},400)
-  await apply(a,'finance',fundRequest)
-  const archiveRefund=(await page(a,'finance','deposits')).find(r=>r.data.depositType==='归档保证金')
-  await apply(a,'finance',fundRequest,400)
-  await approval(archiveRefund)
-  await act(a,'finance',archiveRefund,'付款失败',{voucher:'银行退回'})
-  await apply(a,'finance',fundRequest,400)
-  await act(a,'finance',archiveRefund,'登记付款',{voucher:'ARCH-PAY-001'})
+  await archiveStep('财务完结归档',{},400)
+  await archiveStep('财务完结归档',{voucher:'ARCH-PAY-001'})
+  await archiveStep('财务完结归档',{voucher:'重复退款'},400)
+  const refunds=(await view(a)).store.rows.filter(r=>r.kind==='deposits' && r.data.archiveId===archive.id)
+  assert.deepEqual(refunds.map(r=>[r.data.depositType,Number(r.data.amount)]).sort(),[['公函押金',500],['归档保证金',125]])
+  assert.ok(refunds.every(r=>r.status==='已退款' && r.data.voucher==='ARCH-PAY-001'))
   const loan = await saved(
     a,
     'archives',
@@ -603,17 +630,20 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
     assert.equal(Buffer.from(await output.arrayBuffer()).subarray(0,2).toString(),'PK')
   }
   assert.equal((await b.get('/api/oa/settings/pages/imports/export')).status,403)
-  const snapshot = await view(a)
+  // Older apps may send an obsolete revision. Both independent commands must succeed.
   const writes = await Promise.all(
-    ['并发甲', '并发乙'].map((title) =>
+    ['并发甲', '并发乙'].map((title, index) =>
       a.write(path, 'POST', {
         requestId: randomUUID(),
-        revision: snapshot.revision,
+        ...(index ? { revision: 'obsolete-workspace-value' } : {}),
         command: { ...request.command, values: { ...request.command.values, title } },
       }),
     ),
   )
-  assert.deepEqual(writes.map((r) => r.status).sort(), [204, 409])
+  assert.deepEqual(writes.map((r) => r.status), [204, 204])
+  const concurrent = (await page(a, 'clients', 'clients')).filter(r => ['并发甲', '并发乙'].includes(r.title))
+  assert.deepEqual(concurrent.map(r => r.title).sort(), ['并发甲', '并发乙'].sort())
+  assert.equal(new Set(concurrent.map(r => r.id)).size, 2)
   const recent = await expect(await a.get(batchPath))
   assert.ok(recent.some(b=>b.id===staged.id && b.rowCount===5 && b.committedAt))
   const original = await a.get(batchPath+'/'+staged.id+'/source')
@@ -633,7 +663,7 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   assert.equal(pagedBulk.rows.length,4)
   const again = await saved(a,'cases','intake',{title:'新版受案',type:'民事',client:'独立委托方',opponent:'独立相对方',
     subject:'合同',lawyer:me,team,feeType:'固定收费',amount:'2200',applied:date,signed:date,interview:date,
-    materials:docs,feeBasis:'委托合同'},true)
+    contractFiles:key,feeBasis:'委托合同'},true)
   const findPending = async () => (await page(b,'approval','pending')).find(t=>t.data.source===again.id)
   const returned = await findPending()
   assert.equal(returned.data.version,'2')
@@ -646,5 +676,8 @@ test('真实账号通过 API 办理受案、收款、开函、归档、退押和
   assert.equal(await findPending(),undefined)
   const done = (await view(a)).store.rows.find(r=>r.id===again.id)
   assert.equal(done.status,'办理中')
+  assert.equal(done.data.caseNo,again.data.intakeNo)
+  assert.equal(done.data.intakeNo,again.data.intakeNo)
   assert.deepEqual(JSON.parse(done.data.enginePath).map(s=>s.name),['提交受案',review.label,'完成登记'])
+  assert.equal(branchCases.size,0,'有未运行的审批分支')
 })

@@ -16,6 +16,7 @@ type Result = { steps: Step[]; blocked: boolean }
 
 export default function FlowPreview({ graph, onClose, onShow }: { graph: Graph; onClose: () => void; onShow: (steps: Step[]) => void }) {
   const [amount, setAmount] = useState<number | null>(0)
+  const [letterStage,setStage]=useState('首函'), [letterDeposit,setDeposit]=useState('待核押')
   const [caseType, setCaseType] = useState('')
   const [rejectedNodes, setRejectedNodes] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -29,7 +30,7 @@ export default function FlowPreview({ graph, onClose, onShow }: { graph: Graph; 
     setError('')
     setResult(undefined)
     try {
-      setResult(await configApi<Result>('flows/preview', 'POST', { graph, amount: amount ?? 0, caseType, rejectedNodes }))
+      setResult(await configApi<Result>('flows/preview', 'POST', { graph, amount: amount ?? 0, caseType, letterStage, letterDeposit, rejectedNodes }))
     } catch (error) {
       setError(problem(error))
     } finally {
@@ -46,6 +47,8 @@ export default function FlowPreview({ graph, onClose, onShow }: { graph: Graph; 
       {conditions.some(n => n.field === 'amount') && <Form.Item label="申请金额（元）" htmlFor="preview-amount">
         <InputNumber id="preview-amount" min={0} value={amount} onChange={value => { setAmount(value); setResult(undefined) }} />
       </Form.Item>}
+      {conditions.some(n=>n.field==='letterStage') && <Form.Item label="开函阶段"><Select value={letterStage} options={['首函','续函','特殊开函'].map(value=>({value}))} onChange={v=>{setStage(v);setResult(undefined)}}/></Form.Item>}
+      {conditions.some(n=>n.field==='letterDeposit') && <Form.Item label="首函押金"><Select value={letterDeposit} options={['待核押','已交','免交'].map(value=>({value}))} onChange={v=>{setDeposit(v);setResult(undefined)}}/></Form.Item>}
       {conditions.some(n => n.field === 'caseType') && <Form.Item label="单据类型名称" htmlFor="preview-case-type">
         <Input id="preview-case-type" value={caseType} maxLength={100}
           onChange={e => { setCaseType(e.target.value); setResult(undefined) }}/>

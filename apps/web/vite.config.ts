@@ -1,6 +1,6 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig } from 'vite'
 
-export default defineConfig(({mode}) => ({
+export default defineConfig({
   define: {
     __VUE_OPTIONS_API__: true,
     __VUE_PROD_DEVTOOLS__: false,
@@ -10,7 +10,7 @@ export default defineConfig(({mode}) => ({
     host: '127.0.0.1',
     port: 5178,
     strictPort: true,
-    proxy: { '/api': loadEnv(mode, '.', 'LEXDESK_').LEXDESK_API_URL || 'http://127.0.0.1:5088' },
+    proxy: { '/api': 'http://127.0.0.1:5177' },
   },
-}))
+})
 

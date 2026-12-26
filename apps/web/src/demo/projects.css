@@ -1,18 +1,18 @@
-.project-workspace { display: grid; gap: 16px; min-width: 0; color: var(--text); }
+.project-workspace { display: grid; gap: 16px; min-width: 0; color: var(--lex-text); }
 .project-workspace .ant-card { min-width: 0; }
 .project-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.project-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); border: 1px solid var(--line); border-radius: 10px; background: var(--ant-color-bg-container,#fff); }
-.project-metrics > div { display: grid; gap: 6px; margin: 16px 0; padding: 0 20px; border-inline-end: 1px solid var(--line); }
+.project-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); border: 1px solid var(--lex-line); border-radius: 10px; background: var(--ant-color-bg-container,#fff); }
+.project-metrics > div { display: grid; gap: 6px; margin: 16px 0; padding: 0 20px; border-inline-end: 1px solid var(--lex-line); }
 .project-metrics > div:last-child { border: 0; }
-.project-metrics span,.project-version span { color: var(--muted); font-size: 13px; }
-.project-metrics strong { font-size: 18px; }
+.project-metrics span,.project-version span { color: var(--lex-secondary); font-size: 13px; }
+.project-metrics strong { font-size: 1.375rem; font-variant-numeric: tabular-nums; }
 .project-workspace h3 { margin: 22px 0 12px; font-size: 15px; }
 .project-filters, .project-actions { margin: 0 0 16px; }
 .project-filters .ant-input-affix-wrapper { width: 245px; }
 .project-filters .ant-select { min-width: 124px; }
-.project-link { display:grid; gap:4px; border:0; background:none; color:var(--ant-color-primary,#1677ff); text-align:start; cursor:pointer; padding:0; }
-.project-link small { color:var(--muted); }
-.project-version { display:grid; gap:6px; border-bottom:1px solid var(--line); padding:12px 0; }
+.project-link { display:grid; gap:4px; border:0; background:none; color:var(--lex-accent); text-align:start; cursor:pointer; padding:0; }
+.project-link small { color:var(--lex-secondary); }
+.project-version { display:grid; gap:6px; border-bottom:1px solid var(--lex-line); padding:12px 0; }
 .project-detail-section > h3:not(:first-child) { margin-top: 20px; }
 @media(max-width:720px){.project-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:480px){.project-metrics > div {padding:0 12px;}}

@@ -47,6 +47,8 @@ services:
       retries: 20
   document-converter:
     build: ../services/document-converter
+    # LibreOffice can leave orphaned GPG helpers. Reap them under the existing PID limit.
+    init: true
     restart: unless-stopped
     read_only: true
     tmpfs:

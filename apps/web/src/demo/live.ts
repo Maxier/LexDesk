@@ -1,9 +1,9 @@
+import type { CommandProgress } from '../domain/progress'
 import type { Store } from './catalog'
 import type { Command } from '../domain/workspace'
 import type { SubmissionPlan } from '../domain/approvalPlan'
 
 export interface LiveView {
-  revision: string
   firmName: string
   store: Store
 }
@@ -34,12 +34,16 @@ export async function csrf() {
 export async function fetchWorkspace(): Promise<LiveView> {
   return (await request('workspace')).json()
 }
-export async function postCommand(module: string, revision: string, requestId: string, command: Command) {
-  return request(module + '/commands', {
+export async function postCommand(module: string, requestId: string, command: Command) {
+  const response=await request(module + '/commands', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': await csrf() },
-    body: JSON.stringify({ revision, requestId, command }),
+    body: JSON.stringify({ requestId, command }),
   })
+  return response.status===202 ? await response.json() as CommandProgress : undefined
+}
+export async function commandProgress(module:string,id:string):Promise<CommandProgress> {
+  return (await request(module+'/commands/'+encodeURIComponent(id))).json()
 }
 export async function previewApproval(module:string, command:Command):Promise<SubmissionPlan | null> {
   const response = await request(module+'/commands/approval-preview',{
@@ -65,6 +69,7 @@ export async function uploadFile(file: File): Promise<string> {
 export interface ImportRow {
   rowNo: number; entryType: string; originalNo: string; title: string; amount: string
   caseReference: string; expected: string; error: string; recordId?: string
+  caseFields?: Record<string,string>
 }
 export interface ImportBatch {
   id: string; fileName: string; committedAt: string | null; rows: ImportRow[]
@@ -78,10 +83,10 @@ export async function recentImports(): Promise<ImportBatchSummary[]> {
 export async function getImportBatch(id: string): Promise<ImportBatch> {
   return (await request('settings/import-batches/' + id)).json()
 }
-export async function previewLedger(file: File): Promise<ImportBatch> {
+export async function previewLedger(file: File, casesOnly = false): Promise<ImportBatch> {
   const data = new FormData()
   data.append('file', file)
-  return (await request('settings/import-batches', {
+  return (await request('settings/import-batches' + (casesOnly ? '?casesOnly=true' : ''), {
     method: 'POST', headers: { 'X-CSRF-TOKEN': await csrf() }, body: data,
   })).json()
 }

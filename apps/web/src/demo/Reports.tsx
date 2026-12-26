@@ -8,6 +8,7 @@ import { csv, useDemo } from './context'
 import { allowed, of } from './model'
 import { amountOf, money } from './seed'
 import { reportLines, reportGroup, type Line } from '../domain/reports'
+import { personalIntakeFilter } from '../domain/intakeForm'
 import { fetchReport } from './live'
 export function Reports() {
   const { s, p, page, open } = useDemo(),
@@ -57,10 +58,10 @@ export function Reports() {
           <DatePicker.RangePicker onChange={(_, str) => setRange(str as [string, string])} />
           <Select
             allowClear
-            placeholder="全部团队"
-            options={of(s, 'departments')
-              .filter((r) => r.data.type === '办案团队')
-              .map((r) => ({ value: r.id, label: r.title }))}
+            aria-label="按案件归属筛选" placeholder="全部归属"
+            options={[personalIntakeFilter, ...of(s, 'departments')
+              .filter(r => r.data.type === '办案团队')
+              .map(r => ({ value: r.id, label: r.title }))]}
             onChange={(v) => setTeam(v || '')}
           />
           <Select
@@ -123,7 +124,7 @@ export function Reports() {
         <p className="table-note">
           {isFin
             ? '期间收退按确认日期计算。押金期末 = 期初 + 期间收押 − 期间退押。未认领余额按所选期末计算。'
-            : '受案以批准日、结案以办结日计。在办为所选期间批准且当前仍在办理的案件。点击指标查看纳入统计的记录。'}
+            : '受案以批准日、结案以办结日、归档以完成日计。在办为所选期间批准且当前仍在办理的案件。点击指标查看纳入统计的记录。'}
         </p>
       </Card>
       <RecordDrawer open={!!drill} onClose={() => setDrill('')} title={drill + ' · 明细'}>

@@ -1,7 +1,10 @@
 using System.Data;
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LexDesk.Common;
 using LexDesk.Contracts.Business;
+using LexDesk.Entities.Configuration;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -9,9 +12,7 @@ namespace LexDesk.Repositories.Business;
 
 internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFileObjectStore files) : IWorkspaceRepository, IBusinessOutbox
 {
-    // Sorting the directory makes its fingerprint stable. Account, group and grant edits invalidate
-    // cached projections even when a different administration endpoint made the change.
-    private const string DirectorySql = """
+    private const string SnapshotSql = """
         WITH directory AS (
           SELECT jsonb_build_object('members', coalesce((
             SELECT jsonb_agg(jsonb_build_object('id',u.id,'title',u.display_name,'account',u.username,
@@ -35,18 +36,13 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
               'teams',(SELECT jsonb_agg(b.team_key ORDER BY b.team_key) FROM wf_current_business_binding b WHERE b.release_id=r.id)) ORDER BY v.name,r.id)
               FROM wf_release r JOIN flow_version v ON v.flow_id=r.flow_id AND v.version=r.version
               JOIN wf_bound_form_version f ON (f.firm_id,f.form_id,f.version)=(r.firm_id,r.form_id,r.form_version)
-              WHERE r.firm_id=@firm AND r.business<>'受案' AND EXISTS(SELECT FROM wf_current_business_binding b WHERE b.release_id=r.id)),'[]'),'flowRoutes',coalesce((SELECT jsonb_agg(jsonb_build_object(
-              'business',b.business,'team',b.team_key,'releaseId',r.id::text,'name',v.name,'version',r.version) ORDER BY b.business,b.team_key)
+              WHERE r.firm_id=@firm AND r.business='自定义申请' AND EXISTS(SELECT FROM wf_current_business_binding b WHERE b.release_id=r.id)),'[]'),'flowRoutes',coalesce((SELECT jsonb_agg(jsonb_build_object(
+              'business',b.business,'team',b.team_key,'releaseId',r.id::text,'name',v.name,'version',r.version,
+              'depositBranch',EXISTS(SELECT 1 FROM jsonb_array_elements(v.graph->'nodes') n WHERE n->>'field'='letterDeposit')) ORDER BY b.business,b.team_key)
               FROM wf_current_business_binding b JOIN wf_release r ON r.id=b.release_id JOIN flow_version v ON v.flow_id=r.flow_id AND v.version=r.version
               WHERE b.firm_id=@firm),'[]')) AS doc
         )
-        """;
-    private const string HeaderColumns = """
-        SELECT f.name, coalesce(w.revision,0)::text || '-' || md5(d.doc::text) || '-' || coalesce(w.delivery,0)::text
-        """;
-    private const string FromFirm = " FROM law_firm f CROSS JOIN directory d LEFT JOIN oa_workspace w ON w.firm_id=f.id WHERE f.id=@firm";
-    private const string SnapshotSql = DirectorySql + "\n" + HeaderColumns + "," + """
-          d.doc::text, coalesce(w.serial,1000),
+        SELECT f.name, d.doc::text, coalesce(w.serial,1000),
           coalesce((SELECT jsonb_agg(CASE WHEN body->'data'->>'instanceId' IS NULL THEN body ELSE
               jsonb_set(jsonb_set(CASE WHEN body->>'kind'='tasks' AND body->>'status'='审批中'
                 THEN jsonb_set(body,'{data}',(body->'data') || coalesce(wf_reassignment_options(@firm,body->'data'->>'instanceId'),'{}'))
@@ -55,26 +51,46 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
                 'name',node_name,'finished',finished_at IS NOT NULL) ORDER BY seq)
                 FROM wf_intake_steps(@firm,body->'data'->>'instanceId')),'[]'::jsonb)::text)) END
               ORDER BY body->>'date' DESC,id DESC) FROM oa_workspace_record WHERE firm_id=@firm),'[]')::text,
-          coalesce((SELECT jsonb_agg(event_id) FROM oa_inbox WHERE firm_id=@firm),'[]')::text
-        """ + FromFirm;
+          coalesce((SELECT jsonb_agg(event_id) FROM oa_inbox WHERE firm_id=@firm),'[]')::text,pg_current_snapshot()::text,
+          ARRAY(SELECT message_id FROM oa_personal_read WHERE firm_id=@firm AND actor=@reader)
+        FROM law_firm f CROSS JOIN directory d LEFT JOIN oa_workspace w ON w.firm_id=f.id WHERE f.id=@firm
+        """;
 
-    public async Task<WorkspaceHeader> HeaderAsync(Guid firm, CancellationToken ct)
+    private static async Task<WorkspaceSnapshot> Read(NpgsqlConnection db, Guid firm, CancellationToken ct, Guid? actor = null, string[]? kinds = null, string[]? ids = null)
     {
-        await using var cmd = source.CreateCommand(DirectorySql + "\n" + HeaderColumns + FromFirm);
-        cmd.Parameters.AddWithValue("firm", firm);
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) throw new ApplicationFault(FaultKind.NotFound, "律所不存在");
-        return new(reader.GetString(1), reader.GetString(0));
-    }
-
-    private static async Task<WorkspaceSnapshot> Read(NpgsqlConnection db, Guid firm, CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand(SnapshotSql, db);
+        var sql = SnapshotSql;
+        if (kinds is not null)
+            sql = sql.Replace("FROM oa_workspace_record WHERE firm_id=@firm",
+                "FROM oa_workspace_record WHERE firm_id=@firm AND id IN (SELECT id FROM oa_record WHERE firm_id=@firm AND (kind=ANY(@kinds) OR id=ANY(@ids)))");
+        if (kinds is not null && !kinds.Contains("events"))
+            sql=sql.Replace("coalesce((SELECT jsonb_agg(event_id) FROM oa_inbox WHERE firm_id=@firm),'[]')::text","'[]'::text");
+        await using var cmd = new NpgsqlCommand(sql, db);
+        cmd.Parameters.AddWithValue("reader",actor??Guid.Empty);
+        if(kinds is not null)
+        {
+            cmd.Parameters.AddWithValue("kinds",kinds);
+            cmd.Parameters.AddWithValue("ids",ids??Array.Empty<string>());
+        }
         cmd.Parameters.AddWithValue("firm", firm);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new ApplicationFault(FaultKind.NotFound, "律所不存在");
-        var store = new JsonObject { ["version"] = 1, ["serial"] = r.GetInt32(3), ["rows"] = JsonNode.Parse(r.GetString(4)) };
-        return new(r.GetString(1), r.GetString(0), store, r.GetString(2), r.GetString(5));
+        var store = new JsonObject { ["version"] = 1, ["serial"] = r.GetInt32(2), ["rows"] = JsonNode.Parse(r.GetString(3)) };
+        if (actor is Guid user)
+        {
+            var reads=r.GetFieldValue<string[]>(6).ToHashSet();
+            if (reads.Count>0)
+            foreach (var record in store["rows"]!.AsArray())
+            {
+                var id=record!["id"]!.ToString();
+                var data=record["data"]!;
+                if(id==user.ToString())
+                    data["reminderReads"]=Merge(data["reminderReads"], reads.Where(x=>x.StartsWith("rem-",StringComparison.Ordinal)));
+                else if(reads.Contains(id)) data["readers"]=Merge(data["readers"],[user.ToString()]);
+            }
+        }
+        return new(r.GetString(0), store, r.GetString(1), r.GetString(4),r.GetString(5));
+        static string Merge(JsonNode? old,IEnumerable<string> values) =>
+            string.Join("、",(old?.ToString()??"").Split('、',StringSplitOptions.RemoveEmptyEntries).Concat(values).Distinct());
     }
 
     public async Task<JsonArray> ConfigurationAuditAsync(Guid firm, CancellationToken ct)
@@ -102,23 +118,17 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         return rows;
     }
 
-    public async Task<WorkspaceSnapshot> ReadAsync(Guid firm, CancellationToken ct)
+    public async Task<WorkspaceSnapshot> ReadAsync(Guid firm, CancellationToken ct, Guid? actor = null)
     {
         await using var db = await source.OpenConnectionAsync(ct);
-        return await Read(db, firm, ct);
+        return await Read(db, firm, ct, actor);
     }
 
-    public async Task ExecuteAsync(Guid firm, Mutation m, Func<WorkspaceSnapshot, JsonObject> apply, CancellationToken ct)
+    private async Task<bool?> TryExecuteAsync(Guid firm, Mutation m, Func<WorkspaceSnapshot, JsonObject> apply, string? countersignTask, CancellationToken ct)
     {
         await using var db = await source.OpenConnectionAsync(ct);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await using var guard = new NpgsqlCommand("""
-            SELECT pg_advisory_xact_lock(hashtextextended(@key,0));
-            INSERT INTO oa_workspace(firm_id) VALUES(@firm) ON CONFLICT DO NOTHING;
-            """, db);
-        guard.Parameters.AddWithValue("key", firm.ToString());
-        guard.Parameters.AddWithValue("firm", firm);
-        await guard.ExecuteNonQueryAsync(ct);
+        await LockCommandAsync(db,firm,m,ct);
         await using var seen = new NpgsqlCommand("SELECT fingerprint FROM oa_command WHERE firm_id=@firm AND id=@id AND actor=@actor", db);
         seen.Parameters.AddWithValue("firm", firm);
         seen.Parameters.AddWithValue("id", m.Id);
@@ -127,16 +137,31 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         {
             if (prior != m.Fingerprint) throw new ApplicationFault(FaultKind.Conflict, "同一请求编号不能用于不同操作");
             await tx.CommitAsync(ct);
-            await WaitForIntake(db, m.Id, ct);
-            return;
+            return true;
         }
-        var snapshot = await Read(db, firm, ct);
-        // Inbox delivery alone doesn't invalidate a business edit.
-        static string EditVersion(string value) => value.Contains('-') ? value[..value.LastIndexOf('-')] : value;
-        if (m.ExpectedRevision is not null && EditVersion(snapshot.Revision) != EditVersion(m.ExpectedRevision))
-            throw new ApplicationFault(FaultKind.Conflict, "数据已更新，请核对最新记录后再提交");
+        var snapshot = await Read(db, firm, ct, kinds:CommandKinds(m));
         var previous = snapshot.Store["rows"]!.AsArray().ToDictionary(n => n!["id"]!.GetValue<string>(), n => n!);
+        if (countersignTask is not null)
+        {
+            var task = previous.GetValueOrDefault(m.Command!.Id!);
+            if (task?["data"]?["engineTaskId"]?.ToString() != countersignTask)
+                throw new ApplicationFault(FaultKind.Conflict,"会签节点已变更，请刷新后重试");
+            if (task["status"]?.ToString() == "流转中") return null;
+        }
         var updated = apply(snapshot);
+        if (updated["personalReads"] is JsonArray)
+        {
+            var messages=updated["personalReads"]!.AsArray().Select(x=>x!.ToString()).ToArray();
+            await using var mark=new NpgsqlCommand("""
+                INSERT INTO oa_personal_read(firm_id,actor,message_id)
+                SELECT @firm,@actor,unnest(@ids::text[]) ON CONFLICT DO NOTHING
+                """,db);
+            mark.Parameters.AddWithValue("ids",messages);
+            mark.Parameters.AddWithValue("actor",m.Actor);
+            mark.Parameters.AddWithValue("firm",firm);
+            await mark.ExecuteNonQueryAsync(ct);
+            updated["rows"]=new JsonArray();
+        }
         var submission = await SubmissionAsync(db, firm, updated, previous, ct);
         if (submission is not null)
         {
@@ -152,14 +177,42 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         upsert.Parameters.AddWithValue("firm", firm);
 
         var body = upsert.Parameters.Add("body", NpgsqlDbType.Jsonb);
-        foreach (var row in updated["rows"]!.AsArray())
+        var changed=updated["rows"]!.AsArray().Where(row =>
+            (m.Module=="settings" || row!["kind"]!.ToString() is not ("people" or "roles" or "departments" or "rules" or "flows" or "dictionaries") ||
+                !previous.ContainsKey(row["id"]!.ToString())) &&
+            !JsonNode.DeepEquals(previous.GetValueOrDefault(row!["id"]!.ToString()),row)).ToArray();
+        if(changed.Length>0)
+        {
+            await using var guard=new NpgsqlCommand("""
+                SELECT id, last_write IS NULL OR pg_visible_in_snapshot(last_write,@point::pg_snapshot)
+                FROM oa_record WHERE firm_id=@firm AND id=ANY(@ids) ORDER BY id FOR UPDATE
+                """,db);
+            guard.Parameters.AddWithValue("firm",firm);
+            guard.Parameters.AddWithValue("ids",changed.Select(row=>row!["id"]!.ToString()).ToArray());
+            guard.Parameters.AddWithValue("point",snapshot.ReadPoint!);
+            await using var locked=await guard.ExecuteReaderAsync(ct);
+            while(await locked.ReadAsync(ct))
+                if (!locked.GetBoolean(1) || !previous.ContainsKey(locked.GetString(0)))
+                    throw new ApplicationFault(FaultKind.Conflict,"该单据刚刚发生变化，请核对本单后重试");
+        }
+        foreach (var row in changed)
         {
             string key = row!["id"]!.GetValue<string>();
             previous.TryGetValue(key, out var old);
-            if (JsonNode.DeepEquals(old, row)) continue;
+            var status = row["status"]!.ToString();
+            if (row["kind"]!.ToString()=="opinions" && status!=old?["status"]?.ToString() &&
+                (status is "审批中" or "已签发" || status == "流转中" && submission is not null))
+            {
+                var position = await CheckOpinionSealAsync(db,firm,row,ct);
+                if (status == "已签发")
+                {
+                    var file = await StoreOpinionOutputAsync(db,firm,m,row,position,ct);
+                    row["data"]!["stampedFile"] = file.Filename + "~" + file.Id;
+                }
+            }
             if (old is null && row["kind"]!.GetValue<string>() == "events") events.Add(key);
             static IEnumerable<string> Attachments(JsonNode? record) =>
-                new[] { "materials", "formMaterials", "stampedFile" }.SelectMany(field =>
+                new[] { "materials", "formMaterials", "stampedFile", "invoiceQr" }.SelectMany(field =>
                     (record?["data"]?[field]?.GetValue<string>() ?? "").Split('、', StringSplitOptions.RemoveEmptyEntries));
             var materials = Attachments(row);
             var existing = Attachments(old);
@@ -205,18 +258,28 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             if (row["kind"]!.ToString() == "tasks" && row["data"] is JsonObject data &&
                 data["engine"]?.ToString() == "flowable" && data["engineAction"] is JsonNode action)
             {
+                Guid? opinionAttachment = null;
+                if (action.ToString() == "通过" && m.Opinion is { } output)
+                {
+                    if (output.EngineTask != data["engineTaskId"]?.ToString())
+                        throw new ApplicationFault(FaultKind.Conflict,"当前节点已变更，请刷新后重试");
+                    var opinion = updated["rows"]!.AsArray().Single(r => r!["id"]!.ToString() == data["source"]!.ToString())!;
+                    var position = await CheckOpinionSealAsync(db,firm,opinion,ct);
+                    opinionAttachment = (await StoreOpinionOutputAsync(db,firm,m,opinion,position,ct)).Id;
+                }
                 await using var enqueue = new NpgsqlCommand("""
                     INSERT INTO wf_intake_command(id,firm_id,release_id,source_id,task_id,actor_id,action,
-                        expected_task,previous_case_status,previous_task_status,note,disposition,reassign_to,reassign_from,submission_plan)
+                        expected_task,previous_case_status,previous_task_status,note,disposition,reassign_to,reassign_from,submission_plan,opinion_attachment_id)
                     SELECT @id,@firm,b.release_id,@case,@task,@actor,@action,@expected,@beforeCase,
-                        @beforeTask,@note,@disposition,nullif(@target,'')::uuid,nullif(@origin,'')::uuid,@plan
-                    FROM (SELECT wf_submission_release(@firm,@task,@business,@team,@pinned) AS release_id) b
+                        @beforeTask,@note,@disposition,nullif(@target,'')::uuid,nullif(@origin,'')::uuid,@plan,@opinionAttachment
+                    FROM (SELECT wf_submission_release(@firm,@priorTask,@business,@team,@pinned) AS release_id) b
                     WHERE b.release_id IS NOT NULL AND (@checked='' OR b.release_id::text=@checked)
                     """, db);
                 enqueue.Parameters.AddWithValue("id", m.Id);
                 enqueue.Parameters.AddWithValue("firm", firm);
                 enqueue.Parameters.AddWithValue("actor", m.Actor);
                 enqueue.Parameters.AddWithValue("task", key);
+                enqueue.Parameters.AddWithValue("priorTask", PriorBindingTask(row));
                 enqueue.Parameters.AddWithValue("case", data["source"]!.ToString());
                 enqueue.Parameters.AddWithValue("business", data["routeKey"]?.ToString() ?? data["process"]!.ToString());
                 enqueue.Parameters.AddWithValue("pinned", data["releaseId"]?.ToString() ?? "");
@@ -225,6 +288,7 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
                 enqueue.Parameters.AddWithValue("expected", data["engineTaskId"]?.ToString() ?? "");
                 enqueue.Parameters.AddWithValue("checked", submission?.ReleaseId ?? "");
                 enqueue.Parameters.AddWithValue("plan", NpgsqlDbType.Jsonb, submission is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(submission, ApprovalJson));
+                enqueue.Parameters.AddWithValue("opinionAttachment", NpgsqlDbType.Uuid, (object?)opinionAttachment ?? DBNull.Value);
                 foreach (var (parameter, field) in new[] { ("beforeTask","beforeTask"), ("beforeCase","beforeCase"),
                     ("note","engineNote"), ("disposition","engineDisposition"), ("target","engineTarget"), ("origin","engineOrigin") })
                     enqueue.Parameters.AddWithValue(parameter, data[field]?.ToString() ?? "");
@@ -241,7 +305,6 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             await upsert.ExecuteNonQueryAsync(ct);
         }
         await using var journal = new NpgsqlCommand("""
-            UPDATE oa_workspace SET revision=revision+1,serial=@serial WHERE firm_id=@firm;
             INSERT INTO oa_command(firm_id,id,actor,fingerprint,module,operation)
             VALUES(@firm,@id,@actor,@fingerprint,@module,@operation);
             """, db);
@@ -251,7 +314,6 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         journal.Parameters.AddWithValue("fingerprint", m.Fingerprint);
         journal.Parameters.AddWithValue("module", m.Module);
         journal.Parameters.AddWithValue("operation", m.Operation);
-        journal.Parameters.AddWithValue("serial", updated["serial"]!.GetValue<int>());
         await journal.ExecuteNonQueryAsync(ct);
         if (events.Count > 0)
         {
@@ -279,24 +341,28 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
                 throw new ApplicationFault(FaultKind.Conflict, "批次已变更，请重新预览");
         }
         await tx.CommitAsync(ct);
-        if (intakeRequested) await WaitForIntake(db, m.Id, ct);
+        return intakeRequested;
     }
 
-    private static async Task WaitForIntake(NpgsqlConnection db, Guid id, CancellationToken ct)
+    public async Task<CommandProgress> CommandAsync(Guid firm, Guid actor, Guid id, CancellationToken ct)
     {
-        await using var status = new NpgsqlCommand("""
-            SELECT CASE WHEN finished_at IS NULL THEN 'waiting' ELSE coalesce(error,'') END
-            FROM wf_intake_command WHERE id=@id
-            """, db);
-        status.Parameters.AddWithValue("id", id);
-        for (int attempt = 0; attempt < 80; attempt++)
-        {
-            var result = await status.ExecuteScalarAsync(ct) as string;
-            if (string.IsNullOrEmpty(result)) return;
-            if (result != "waiting") throw new ApplicationFault(FaultKind.Conflict, result);
-            await Task.Delay(150, ct);
-        }
-        throw new ApplicationFault(FaultKind.Conflict, "审批请求已入队，正在等待审批服务处理。请刷新查看进度。");
+        await using var cmd=source.CreateCommand("""
+            SELECT CASE WHEN q.id IS NULL THEN 'completed'
+                        WHEN q.finished_at IS NOT NULL THEN CASE WHEN coalesce(q.error,'')='' THEN 'completed' ELSE 'failed' END
+                        WHEN q.suspended_at IS NOT NULL THEN 'suspended' ELSE 'pending' END,q.source_id,q.error
+            FROM oa_command c LEFT JOIN wf_intake_command q ON q.id=c.id AND q.firm_id=c.firm_id AND q.actor_id=c.actor
+            WHERE c.firm_id=@firm AND c.actor=@actor AND c.id=@id
+            """);
+        cmd.Parameters.AddWithValue("firm",firm);
+        cmd.Parameters.AddWithValue("actor",actor);
+        cmd.Parameters.AddWithValue("id",id);
+        await using var reader=await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) throw new ApplicationFault(FaultKind.NotFound,"未找到该请求");
+        var state=reader.GetString(0);
+        return new(id,state,reader.IsDBNull(1)?null:reader.GetString(1),state switch {
+            "pending"=>"已受理，审批处理中，请勿重复提交",
+            "suspended"=>"已受理，审批服务多次重试未成功，请联系管理员处理原单",
+            "failed"=>reader.GetString(2), _=>null });
     }
 
     private static async Task SyncOrganization(NpgsqlConnection db, Guid firm, JsonNode row, CancellationToken ct)
@@ -354,14 +420,89 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task UploadAsync(Guid firm, Guid actor, AttachmentFile file, CancellationToken ct, StampOrigin? stamp = null)
+    public async Task<PendingOpinionApproval?> OpinionApprovalToIssueAsync(Guid firm, Guid actor, Guid request, string task, CancellationToken ct)
+    {
+        await using var cmd = source.CreateCommand("""
+            SELECT o.id,i.current_task,i.node_id,cardinality(i.candidate_ids),v.graph::text,t.snapshot::text
+            FROM oa_approval_task t
+            JOIN oa_contract_opinion o ON (o.firm_id,o.id)=(t.firm_id,t.source)
+            LEFT JOIN wf_intake_instance i ON (i.firm_id,i.task_id)=(t.firm_id,t.id) AND i.ended_at IS NULL
+            LEFT JOIN wf_release r ON r.id=i.release_id
+            LEFT JOIN flow_version v ON (v.flow_id,v.version)=(r.flow_id,r.version)
+            WHERE t.firm_id=@firm AND t.id=@task AND t.status='审批中' AND o.status='审批中'
+                AND NOT EXISTS (SELECT FROM oa_command WHERE firm_id=@firm AND id=@request AND actor=@actor)
+            """);
+        cmd.Parameters.AddWithValue("firm",firm);
+        cmd.Parameters.AddWithValue("actor",actor);
+        cmd.Parameters.AddWithValue("request",request);
+        cmd.Parameters.AddWithValue("task",task);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        var sourceId = reader.GetString(0);
+        if (reader.IsDBNull(1)) return new(sourceId, null);
+
+        var graph = JsonSerializer.Deserialize<FlowGraph>(reader.GetString(4),ApprovalJson)!;
+        var nodes = graph.Nodes.ToDictionary(node => node.Id);
+        var current = nodes[reader.GetString(2)];
+        if (current.ApprovalMode == "all" && reader.GetInt32(3) > 1) return null;
+
+        var outgoing = graph.Edges.ToLookup(edge => edge.Source);
+        var next = nodes[outgoing[current.Id].Single(edge => edge.Branch != "rejected").Target];
+        var snapshot = JsonNode.Parse(reader.GetString(5))!;
+        decimal.TryParse(snapshot["amount"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var amount);
+        var category = snapshot["type"]?.ToString() ?? "";
+        while (next.Kind == "condition")
+        {
+            var branch = graph.Matches(next, amount, next.Field is "letterStage" or "letterDeposit" ? snapshot[next.Field]?.ToString() ?? "" : category, true) ? "yes" : "no";
+            next = nodes[outgoing[next.Id].Single(edge => edge.Branch == branch).Target];
+        }
+        return next.Kind == "end" ? new(sourceId, reader.GetString(1)) : null;
+    }
+
+    public Task UploadAsync(Guid firm, Guid actor, AttachmentFile file, CancellationToken ct, StampOrigin? stamp = null) =>
+        StoreAttachmentAsync(null,firm,actor,file,ct,stamp);
+
+    private static async Task<OpinionPosition> CheckOpinionSealAsync(NpgsqlConnection connection,Guid firm,JsonNode row,CancellationToken ct)
+    {
+        var data = row["data"]!;
+        var placement = data["placement"]!.ToString();
+        var pos = JsonSerializer.Deserialize<OpinionPosition>(placement,ApprovalJson)!;
+        await using var check = new NpgsqlCommand("""
+            SELECT name FROM oa_seal WHERE firm_id=@firm AND id=@id AND revision=@revision
+                AND enabled AND opinion_default AND deleted_at IS NULL FOR SHARE
+            """,connection);
+        check.Parameters.AddWithValue("firm",firm);
+        check.Parameters.AddWithValue("id",pos.SealId);
+        check.Parameters.AddWithValue("revision",pos.Revision);
+        if (await check.ExecuteScalarAsync(ct) is not string name)
+            throw new ApplicationFault(FaultKind.Conflict,"意见书用章已变更或停用，请重新预览并确认位置");
+        data["opinionSealName"] = name;
+        return pos;
+    }
+
+    private async Task<StoredFile> StoreOpinionOutputAsync(NpgsqlConnection connection,Guid firm,Mutation mutation,JsonNode row,OpinionPosition pos,CancellationToken ct)
+    {
+        var data = row["data"]!;
+        var output = mutation.Opinion;
+        if (output is null || output.Origin.RecordId!=row["id"]!.ToString() || output.Placement!=data["placement"]!.ToString() ||
+            output.Origin.Seal.Entry.Id!=pos.SealId || output.Origin.Seal.Entry.Revision!=pos.Revision ||
+            pos.Source!=data["materials"]!.ToString() || output.Origin.OriginalId.ToString()!=pos.Source.Split('~').Last())
+            throw new ApplicationFault(FaultKind.Conflict,"未生成与本次审核一致的盖章件，请重试");
+        var file = output.File;
+        using var stream = new MemoryStream(file.Contents,false);
+        await StoreAttachmentAsync(connection,firm,mutation.Actor,new(file.Id,file.Filename,file.MediaType,stream),ct,output.Origin);
+        return file;
+    }
+
+    private async Task StoreAttachmentAsync(NpgsqlConnection? connection,Guid firm, Guid actor, AttachmentFile file, CancellationToken ct, StampOrigin? stamp)
     {
         var key = $"{firm}/attachments/{file.Id}";
         await files.WriteAsync(key, file.Contents, ct);
-        await using var cmd = source.CreateCommand("""
+        await using var owned = connection is null ? await source.OpenConnectionAsync(ct) : null;
+        await using var cmd = new NpgsqlCommand("""
             INSERT INTO oa_attachment(id,firm_id,owner_id,filename,media_type,object_key,stamp_record,stamp_source,seal_image_key,seal_id,seal_revision,seal_name)
             VALUES(@id,@firm,@actor,@name,@type,@key,@record,@original,@image,@seal,@revision,@sealName)
-            """);
+            """,connection ?? owned);
         cmd.Parameters.AddWithValue("key", key);
         cmd.Parameters.Add("record",NpgsqlDbType.Text).Value = (object?)stamp?.RecordId ?? DBNull.Value;
         cmd.Parameters.Add("original",NpgsqlDbType.Uuid).Value = (object?)stamp?.OriginalId ?? DBNull.Value;
@@ -379,7 +520,11 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
 
     public async Task<AttachmentFile?> DownloadAsync(Guid firm, Guid id, Guid actor, bool linked, CancellationToken ct)
     {
-        await using var cmd = source.CreateCommand("SELECT filename,media_type,contents,object_key FROM oa_attachment WHERE id=@id AND firm_id=@firm AND (owner_id=@actor OR @linked)");
+        await using var cmd = source.CreateCommand("""
+            SELECT filename,media_type,contents,object_key FROM oa_attachment
+            WHERE id=@id AND firm_id=@firm AND (@linked OR (owner_id=@actor AND NOT EXISTS (
+                SELECT FROM wf_intake_command WHERE opinion_attachment_id=@id)))
+            """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("firm", firm);
         cmd.Parameters.AddWithValue("actor", actor);

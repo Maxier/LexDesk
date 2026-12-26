@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="280" height="134" viewBox="0 0 280 134" preserveAspectRatio="xMaxYMax meet">
+  <defs>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#f3f9ff"/><stop offset="1" stop-color="#c7dff9"/>
+    </linearGradient>
+    <linearGradient id="mist">
+      <stop offset=".22" stop-color="white" stop-opacity="0"/><stop offset=".52" stop-color="white"/>
+    </linearGradient>
+    <mask id="edge"><path fill="url(#mist)" d="M0 0h280v134H0z"/></mask>
+    <pattern id="panes" width="4" height="6" patternUnits="userSpaceOnUse">
+      <path stroke="#b2cfed" stroke-width="1.3" d="M2 0v4"/>
+    </pattern>
+    <g id="column" stroke="#91b7e2" fill="#fff">
+      <path d="M1 0h8L8 4l1 28H1L2 4z"/>
+      <path d="M0 0h10v2H0zm0 32h10v3H0zM2 4h6M5 5v25"/>
+      <path fill="#d6e8fb" stroke="none" d="M6 5h1.5l1 26H6z"/>
+    </g>
+    <g id="tree" stroke="#abcbea" fill="#eaf5ff">
+      <path d="M0 0q-13-1-9-13 1-5 5-6 4-7 10-1 3 2 2 6C15-8 11 1 0 0Z"/>
+      <path d="M1 7v-22m0 11-5-5m5 1 4-4"/>
+    </g>
+  </defs>
+  <g mask="url(#edge)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Distant rooflines -->
+    <path fill="#daeaff" opacity=".7" d="M5 134v-18h15V94h12v15h8V82h13v23h17V74h10V60h10v38h27V70h14V46h12v25h8V57h9v39h12V72h13V51h22v31h18V54h14V43h14v42h17V51h10v83z"/>
+    <g stroke="#c6dff9">
+      <path d="M67 54h19m-11 0q4-10 12-7 8-15 21-5 6 0 9 5h15M97 54h12m117-26h17q8-14 17-3h9"/>
+      <path d="M108 26q4-1 7 3 2-6 8-6m5 10q4 0 6 3 2-5 6-5m21-12q3-1 6 2 2-4 6-5" stroke="#98bde6" stroke-width="1.6"/>
+    </g>
+    <!-- Glass towers -->
+    <g stroke="#afcff0" fill="url(#glass)">
+      <path d="M24 134V99l15-5 10 6v34m-10-40v40M51 134V89h14v45M82 134V69l23-8 12 7v66"/>
+      <path d="M95 134V52l20-5 12 6v81M115 47v87m-15-78v64m5-65v61m5-62v54m9-52v41m4-39v38"/>
+      <path d="M183 134V46l9-4v-5l21-8 13 8v97M213 29v105m-21-92v92"/>
+      <path d="M201 34V23l10-4 8 5v8m-8-13V9"/>
+      <path d="M197 40v77m5-79v79m5-81v81m10-81v85m4-82v78"/>
+      <path d="M234 134V64l16-7 10 5v72M250 57v62M262 134V43l24-12v103"/>
+      <path fill="url(#panes)" stroke="none" d="M236 68l12-6v57h-12zm29-22 15-8v75h-15zM55 93h8v31h-8z"/>
+      <path d="M64 134V85l17-5 11 5v49m-11-54v38m-13-29 9-3m-9 9 9-3m-9 9 9-3m-9 9 9-3"/>
+    </g>
+    <path stroke="#a9c8ed" fill="#eaf4ff" d="M85 134V97h21V84h107v9h20v41"/>
+    <path fill="url(#panes)" d="M88 102h22v25H88zm120-5h22v30h-22z"/>
+    <use xlink:href="#tree" x="48" y="130"/>
+    <use xlink:href="#tree" x="71" y="125"/>
+    <use xlink:href="#tree" x="245" y="120"/>
+    <use xlink:href="#tree" x="269" y="126"/>
+    <!-- Courthouse portico -->
+    <g stroke="#91b7e2" stroke-width="1.2">
+      <path fill="#d4e7fb" d="M108 84h101v45H108z"/>
+      <path fill="#edf6ff" d="M112 90h94v33h-94z"/>
+      <path fill="#c7def7" d="M119 122V99h79v23"/>
+      <path fill="white" d="M103 81l55-27 55 27v4H103z"/>
+      <path fill="#e6f2ff" d="M114 80l44-21 44 21z"/>
+      <path d="M149 69h18m-9-4v12m-5 0h10m-11-8-4 6h8zm12 0-4 6h8z"/>
+      <path fill="white" d="M107 85h102v5H107z"/>
+      <use xlink:href="#column" x="109" y="90"/>
+      <use xlink:href="#column" x="126" y="90"/>
+      <use xlink:href="#column" x="143" y="90"/>
+      <use xlink:href="#column" x="163" y="90"/>
+      <use xlink:href="#column" x="180" y="90"/>
+      <use xlink:href="#column" x="197" y="90"/>
+      <path fill="white" d="M100 134v-4h5v-5h106v5h5v4m-111-4h106"/>
+    </g>
+    <g fill="#dcecff" stroke="#adcced">
+      <path d="M9 134q4-11 13-9 3-8 15-5 6 1 7 7 9-8 17 1 8-15 21-8 9-6 15 3 7 0 8 11m107 0q0-8 7-9 5-15 19-6 11-3 13 6 9-6 16 0 6-14 17-7v16"/>
+    </g>
+  </g>
+</svg>

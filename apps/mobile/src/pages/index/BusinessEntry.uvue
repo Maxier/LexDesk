@@ -1,0 +1,418 @@
+<script setup lang="ts">
+import { localDrafts, withoutDraft, upsertDraft, type LocalDraft } from '../../localDrafts'
+import { editBase, editChanges } from '../../../../web/src/domain/editBase'
+import { formatsForLetter, letterChange, letterFieldShown, requiredLetterField } from '../../../../web/src/domain/officeLetter'
+import { computed, nextTick, reactive, ref } from 'vue'
+import { join, list, specs, type Data, type Row, type Store } from '../../../../web/src/domain/catalog'
+import type { Command } from '../../../../web/src/domain/workspace'
+import { businessForm, type Answers } from '../../../../web/src/domain/applicationForm'
+import { clearHiddenIntakeFields, intakeFieldRequired, intakeFieldShown, personalIntakeLabel } from '../../../../web/src/domain/intakeForm'
+import { archiveRequired, rule } from '../../../../web/src/domain/model'
+import { opinionFile, readPosition } from '../../../../web/src/domain/opinion'
+import OpinionPlacement from './OpinionPlacement.uvue'
+import { leaveFieldShown, leaveDetails } from '../../../../web/src/domain/leave'
+import { changeOfficeDay, choices, draftValues, intakeFieldError } from '../../office'
+import { get, moduleFor, formSnapshot } from '../../business'
+import { openAttachment, pickFile, upload, type PickedFile } from '../../platform/api'
+import type { Receipt } from '../../universe'
+const props = defineProps<{ resumeId?:string; initialCase?:string; s:Store; person:Row; kind:string; existing?:Row; initialDay?:string; busy:boolean;
+  write:(module:string,command:Command,onRejected?:(message:string)=>void)=>Promise<boolean> }>()
+const emit = defineEmits<{ close:[]; receipt:[info:Receipt]; failure:[e:unknown] }>()
+const draftKey = 'lexdesk.mobile.draft.'+props.person.id+'.'+props.kind
+const original = props.existing ? editBase(props.existing) : undefined
+const drafts = ref<LocalDraft[]>([])
+const activeDraft = ref('')
+if (!props.existing && props.kind!=='calendar') {
+  const saved=uni.getStorageSync(draftKey)
+  drafts.value=localDrafts(saved)
+  if(props.resumeId && drafts.value.some(item=>item.id===props.resumeId))activeDraft.value=props.resumeId
+}
+const local = computed(()=>drafts.value.find(d=>d.id===activeDraft.value))
+const values = reactive<Data>(draftValues(props.s,props.person,props.kind,props.existing,local.value?.values))
+const unavailableTeam = props.kind === 'intake' && !!(props.existing?.team) && !values.team
+if (!local.value && !props.existing && props.initialCase && specs[props.kind].fields.some(f=>f.key==='caseId' && choices(props.s,props.person,f,values,props.kind).some(c=>c.value===props.initialCase))) values.caseId=props.initialCase
+if (!props.existing && props.kind === 'calendar' && props.initialDay) values.day = props.initialDay
+const extras = reactive<Answers>({ ...(local.value?.extras || formSnapshot(props.existing)?.answers || {}) })
+const requiresCase = computed(() => props.kind === 'seals' && values.type==='人口信息查询')
+if (props.kind==='letters') {
+  values.documentMode ||= '模板生成'
+  if (values.caseId && !local.value && !props.existing) Object.assign(values,letterChange(props.s,values,'caseId'))
+  else if (!values.letterFormat) Object.assign(values,letterChange(props.s,values,'type'))
+}
+const formats = computed(()=>formatsForLetter(values.type,get(props.s,values.caseId)?.data.type))
+const stampOriginal = computed(() => (props.kind === 'seals' || (props.kind==='letters' && values.documentMode==='上传原件')) && values.sealMode === '图片盖章')
+const directSave=computed(()=>props.kind==='files'||(props.kind==='closing' && values.type!=='解除委托'))
+const workLog = computed(() => props.kind === 'office' && values.type === '工作日志')
+const definition = computed(() => workLog.value ? undefined : businessForm(props.s, props.kind,
+  values.team || get(props.s, values.caseId)?.team || props.existing?.team || '', props.existing))
+const checked = ref(false)
+const fields = computed(() => specs[props.kind].fields
+  .filter(f => props.kind !== 'office' || leaveFieldShown(f.key,values.type,values.leaveMode))
+  .filter(f => props.kind !== 'intake' || intakeFieldShown(f.key,values.type,values.feeType))
+  .filter(f=>props.kind!=='letters'||values.type==='律师函'||!['adviserId','representedName','opposingName'].includes(f.key))
+  .filter(f => props.kind !== 'letters' || letterFieldShown(f.key,values.letterFormat,values.documentMode==='上传原件',!!formats.value.length))
+  .map(field => {
+    const options = field.key==='letterFormat' ? formats.value.map(value=>({value,title:value}))
+      : choices(props.s, props.person, field, values, props.kind, props.existing)
+    const reference = ['case','client','adviser','contract','teams','people','peopleMulti'].includes(field.type || '')
+    const inlinePicker = ['intake','calendar','seals','letters','invoices','expenses','files','archives','opinions','closing','loans'].includes(props.kind) && (field.type==='date' || field.type==='time' || !!field.options ||
+      (reference && field.type!=='peopleMulti' && !(field.key==='team' && !options.length)))
+    return {
+      ...field, required: props.kind === 'intake' ? intakeFieldRequired(field,values.type,values.feeType)
+        : field.required || (field.key === 'caseId' && (requiresCase.value||['files','archives','closing','loans'].includes(props.kind)))
+          || (props.kind==='closing'&&field.key==='materials'&&values.type!=='正常结案')
+          || (props.kind==='files'&&field.key==='materials'&&values.carrier!=='纸质')
+          || (props.kind==='files'&&field.key==='location'&&values.carrier!=='电子')
+          || (props.kind==='letters' && (field.key==='materials' || requiredLetterField(field.key))),
+      choices: options, reference, inlinePicker,
+      label: props.kind === 'intake' && field.key === 'team' ? '案件归属' : field.label,
+      emptyLabel: field.key === 'team' ? personalIntakeLabel : '请选择',
+    }
+  }))
+const intake=props.kind==='intake'
+// The editable values stay local when a refresh replaces props.existing.
+const openedId = props.existing?.id
+const step=ref(0)
+const focusKey = ref('')
+function releaseFocus(key:string) {
+  if (focusKey.value === key) focusKey.value = ''
+}
+
+const sections=[
+  {title:'案件信息',keys:['title','type','client','opponent','defendant','relationship','subject','serviceTerm','secret']},
+  {title:'承办信息',keys:['lawyer','team','assistants']},
+  {title:'受案日期',keys:['applied','signed','interview']},
+  {title:'收费信息',keys:['feeType','amount','ratio','target','feeBasis']},
+  {title:'附件材料',keys:['contractFiles','otherFiles']}
+]
+const guidance=computed(()=>{
+  if(props.kind==='loans')return '仅限已归档案件。未指定材料时按整卷申请，电子阅卷须在批准的期限内进行。'
+  if(props.kind==='archives')return '线下必须移交纸质材料。电子件可选，移交清单中的材料请用顿号分隔。'
+  if(props.kind==='files')return '纸质卷宗填写存放位置即可，无须上传电子件。'
+  if(props.kind==='closing')return values.type==='解除委托'?'解除合同经财务核对和终审后生效。':'确认登记后案件转为待归档。'
+  if(props.kind==='seals'||props.kind==='opinions')return requiresCase.value?'人口信息查询须关联已立案案件。':'按实际情况关联案件或顾问单位，核对委托方与相对方名称后提交利冲核查。'
+  return ''
+})
+const blocks=computed(()=>{
+  if(!intake)return [{title:'',rows:fields.value}]
+  const sectionsForStep=step.value===0?sections.slice(0,3):sections.slice(3)
+  return sectionsForStep.map(group=>({title:group.title,rows:group.keys.flatMap(key=>fields.value.filter(f=>f.key===key))}))
+})
+function stepOf(key:string){return sections.slice(3).some(g=>g.keys.includes(key))?1:0}
+const checkedAll=ref(false)
+const issues = computed(() => {
+  const result: Data = {}
+  if (checked.value && props.kind === 'intake') for (const f of fields.value) {
+    if(!checkedAll.value && stepOf(f.key)===1) continue
+    const message = intakeFieldError(f,values)
+    if (message) result[f.key] = message
+  }
+  return result
+})
+const missingFields = computed(() => blocks.value.flatMap(b=>b.rows).filter(f => issues.value[f.key]))
+function previous(){
+  if(!intake || step.value===0)return false
+  if(!props.busy && !transfer.value){
+    step.value=0
+    uni.pageScrollTo({scrollTop:0,duration:0})
+  }
+  return true
+}
+async function nextStep(){
+  if(step.value || props.busy)return
+  checked.value=true
+  if(missingFields.value.length){await locate(missingFields.value[0].key);return}
+  step.value=1
+  uni.pageScrollTo({scrollTop:0,duration:0})
+}
+defineExpose({previous,draft})
+async function locate(key:string) {
+  await nextTick()
+  uni.pageScrollTo({ selector:'#entry-'+key, duration:200 })
+}
+const failed = ref('')
+const mapPoint = ref<{place:string;latitude:string;longitude:string} | null>(null)
+const transfer = ref<{ file:PickedFile; key:string; extra:boolean; percent:number } | null>(null)
+const uploading = ref(false)
+async function preview(key:string) {
+  try { await openAttachment(key) } catch (e) { emit('failure',e) }
+}
+async function materialActions(file:string,key:string) {
+  if (transfer.value) return
+  let choice
+  try {
+    choice = await uni.showActionSheet({itemList:['继续添加','移除此附件']})
+  } catch { return }
+  if (choice.tapIndex === 0) return attach(key)
+  if (choice.tapIndex === 1 && !transfer.value) values[key]=join(list(values[key]).filter(k=>k!==file))
+}
+async function sendFile() {
+  const job = transfer.value
+  if (!job || uploading.value) return
+  uploading.value = true
+  failed.value = ''
+  try {
+    const key = await upload(job.file,percent => { job.percent = percent })
+    if (job.extra) extras[job.key] = [...(Array.isArray(extras[job.key]) ? extras[job.key] as unknown[] : []), { name:key.split('~')[0], lexdeskAttachment:key }]
+    else values[job.key] = join([...list(values[job.key]),key])
+    transfer.value = null
+  } catch (e) { failed.value = (e as Error).message } finally { uploading.value = false }
+}
+async function attach(key:string, extra=false) {
+  if (transfer.value) return
+  const original = key === 'materials' && (stampOriginal.value || props.kind==='opinions') && !extra
+  let index = 0
+  if (!original) {
+    try { index = (await uni.showActionSheet({ itemList:['选择文件','拍照','相册'] })).tapIndex } catch { return }
+  }
+  try {
+    const file = await pickFile((['file','camera','album'] as const)[index])
+    if (file && original && props.kind==='opinions' && (!opinionFile.test(file.name) || (file.size || 0)>128*1024*1024)) {
+      failed.value = '请选择 128 MB 以内的 PDF、DOC 或 DOCX 原件'; return
+    }
+    if (file && original && stampOriginal.value && !/\.(pdf|docx)$/i.test(file.name)) { failed.value = '请选择 PDF 或 DOCX 原件'; return }
+    if (file) {
+      transfer.value = { file,key,extra,percent:0 }
+      await sendFile()
+    }
+  } catch (e) { emit('failure',e) }
+}
+function resumeDraft(item:LocalDraft) {
+  if(props.busy || transfer.value) return
+  uni.showModal({title:'继续填写本机草稿',content:'打开草稿将替换当前未保存的内容。',success(res){
+    if(!res.confirm)return
+    activeDraft.value=item.id
+    for(const k of Object.keys(values)) delete values[k]
+    for(const k of Object.keys(extras)) delete extras[k]
+    Object.assign(values,draftValues(props.s,props.person,props.kind,undefined,item.values))
+    Object.assign(extras,JSON.parse(JSON.stringify(item.extras||{})))
+    checked.value=false
+    failed.value=''
+    step.value=0
+  }})
+}
+function draft() {
+  if(props.existing || props.busy || transfer.value)return
+  try {
+    const time=new Date().toTimeString().slice(0,5)
+    const id=activeDraft.value || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)
+    const entry={id,values:{...values},extras:JSON.parse(JSON.stringify(extras)),time:new Date().toLocaleDateString()+' '+time}
+    const updated=upsertDraft(drafts.value,entry)
+    uni.setStorageSync(draftKey,updated)
+    drafts.value=updated
+    activeDraft.value=id
+    if(intake) emit('receipt',{title:'受案草稿已保存',action:'草稿',time,subject:values.title||'未命名案件',local:true,draftId:id})
+    else {uni.showToast({ title:'已存本机草稿' });emit('close')}
+  }
+  catch { failed.value = '本机存储空间不足，请重试' }
+}
+async function submit() {
+  if (transfer.value || props.busy) return
+  failed.value = ''
+  if (props.kind === 'intake') {
+    if (openedId !== props.existing?.id) {
+      failed.value = '这份受案申请已被修改或删除，请重新打开核对，避免覆盖最新记录。'
+      return
+    }
+    checked.value = true
+    checkedAll.value=true
+    const missing=fields.value.find(f=>issues.value[f.key])
+    if (missing) {
+      step.value=stepOf(missing.key)
+      await locate(missing.key)
+      return
+    }
+  }
+  if (props.kind === 'opinions') {
+    const missing = fields.value.find(f => f.required && !values[f.key]?.trim())
+    if (missing || !readPosition(values.placement,values.materials)) {
+      failed.value = missing ? '请补齐「'+missing.label+'」' : '请预览意见书并确认盖章位置'
+      await locate(missing?.key || 'placement')
+      return
+    }
+  }
+  if (props.kind === 'seals' || props.kind==='letters') {
+    const missing = fields.value.find(f => f.required && !values[f.key]?.trim())
+    if (missing) { failed.value = '请填写或选择「'+missing.label+'」'; return }
+    if (!/^[1-9]\d*$/.test(values.copies)) { failed.value = '份数须为正整数'; return }
+    if (stampOriginal.value && (list(values.materials).length !== 1 || !/\.(pdf|docx)$/i.test(values.materials.split('~')[0]))) {
+      failed.value = '图片盖章需要一份 PDF 或 DOCX 原件'; return
+    }
+  }
+  const form = definition.value
+  if (props.kind === 'office' && values.type === '请假') {
+    try { leaveDetails(values) }
+    catch (e) { failed.value = (e as Error).message; return }
+  }
+  const send = props.kind !== 'calendar' && !workLog.value && !directSave.value
+  const data = {...values}
+  if (props.kind === 'intake') clearHiddenIntakeFields(data)
+  if (mapPoint.value && mapPoint.value.place === data.place) {
+    data.latitude = mapPoint.value.latitude
+    data.longitude = mapPoint.value.longitude
+  }
+  const done = await props.write(moduleFor(props.kind)!,{ type:'save', kind:props.kind,id:openedId,
+    values:editChanges(props.kind,data,original),original,send,form:form ? { releaseId:form.releaseId,answers:{...extras} } : undefined },
+    props.kind === 'intake' ? message => {
+      failed.value = message === '请补齐主体、承办团队、案由、收费依据与受案日期' ||
+        message === '请补齐「所属团队」' || /^缺少(笔录|风险告知)附件/.test(message)
+        ? '服务器仍在使用旧的受案规则。请先保留填写内容，联系管理员更新服务器。'
+        : message
+    } : undefined)
+  if (done) {
+    if (!props.existing && activeDraft.value) {
+      const remaining=withoutDraft(drafts.value,activeDraft.value)
+      try { uni.setStorageSync(draftKey,remaining) }
+      catch { uni.showToast({title:'操作成功，本机草稿未清理',icon:'none'}) }
+    }
+    if(!props.existing && (intake || props.kind==='seals')){
+      const label=intake?'受案申请':'用印申请'
+      emit('receipt',{title:label+'已提交',action:'申请',subject:data.title||data.type||label,time:new Date().toTimeString().slice(0,5)})
+      return
+    }
+    uni.showToast({ title:send ? '申请已提交' : workLog.value ? '日志已保存' : directSave.value?'已登记':'日程已保存' })
+    emit('close')
+  }
+}
+function select(key:string,value:string) {
+  if (props.kind === 'office' && key === 'day') return changeOfficeDay(values,value)
+  if (props.kind === 'intake' && key === 'type' && !props.existing &&
+      (!values.feeBasis || values.feeBasis === rule(props.s,'收费标准','',values.type))) {
+    values.feeBasis = rule(props.s,'收费标准','',value)
+  }
+  values[key] = value
+  if (props.kind==='letters') Object.assign(values,letterChange(props.s,values,key))
+  if (props.kind==='loans' && (key==='caseId'||key==='type')) values.loanFiles=''
+  if (key==='caseId'&&props.kind==='archives') values.checklist=value?join(archiveRequired(props.s,value)):''
+  if (key === 'caseId' && 'contract' in values) values.contract = ''
+}
+// #ifdef MP-WEIXIN
+async function choosePlace() {
+  try {
+    const point = await uni.chooseLocation({})
+    const place = [point.name,point.address].filter(Boolean).join(' · ')
+    if (!place) return
+    values.place = place
+    mapPoint.value = {place,latitude:String(point.latitude),longitude:String(point.longitude)}
+    failed.value = ''
+  } catch (error) {
+    if (!String((error as {errMsg?:string}).errMsg || '').includes('cancel')) failed.value = '未能打开选点地图，可以直接填写地点。'
+  }
+}
+// #endif
+</script>
+<template>
+  <view :class="intake?'intake-form has-footer':'form-panel record-form has-footer'">
+    <view v-if="guidance" class="section"><text class="row-meta">{{guidance}}</text></view>
+    <view v-if="drafts.length" class="section">
+      <text class="row-meta">{{ local?'正在编辑本机草稿':'当前为新申请' }} · 本机草稿 {{ drafts.length }} 份</text>
+      <button v-for="item in drafts" :key="item.id" class="link" :disabled="busy || !!transfer || item.id===activeDraft" @tap="resumeDraft(item)">
+        {{ item.values.title || item.values.client || '未命名草稿' }} · {{ item.time }}
+      </button>
+    </view>
+    <view v-if="intake" class="step-header">
+      <view class="oa-row"><text class="row-spacer">{{ step?'收费与材料':'案件与承办' }}</text><text class="meta">0{{ step+1 }}　/　02</text></view>
+      <view class="oa-row step-meter"><view class="filled"></view><view :class="step?'filled':''"></view></view>
+    </view>
+    <view v-for="block in blocks" :key="block.title">
+      <view v-if="intake && (block.title==='承办信息'||block.title==='附件材料')" class="intake-head"><text>{{ block.title }}</text>
+        <text v-if="block.title==='附件材料'" class="meta">已上传 {{ list(values.contractFiles).length + list(values.otherFiles).length }} 份</text>
+      </view>
+      <view :class="intake?(block.title==='受案日期'?'intake-block date-block':'intake-block'):''">
+      <view v-for="f in block.rows" :id="'entry-'+f.key" :key="f.key" :class="{'invalid-field':issues[f.key], 'inline-field':intake||f.inlinePicker||!['upload','textarea','opinionPosition','peopleMulti','archiveMulti'].includes(f.type||''),'long-field':intake && (f.type==='textarea'|| f.type==='upload')}">
+      <text v-if="!f.inlinePicker && !(intake && f.type==='upload')" class="field-label" @tap="focusKey=f.key">{{ f.label }}<text v-if="f.required" class="required"> *</text></text>
+      <view v-if="intake && f.type==='upload'" class="material-row oa-row">
+        <view class="row-icon" :class="f.required?'tone-coral':'tone-sky'"><image class="symbol" :src="f.required?'/static/compact/coral-file-text.png':'/static/compact/sky-file-text.png'"/></view>
+        <view class="row-copy">
+          <view class="oa-row"><text>{{ f.label }}</text><text v-if="f.required" class="required"> *</text><text v-else class="meta">选填</text></view>
+          <view v-for="file in list(values[f.key])" :key="file" class="oa-row uploaded-file">
+            <button v-if="existing" class="link file-link" @tap="preview(file)">{{ file.split('~')[0] }}</button>
+            <text v-else class="meta file-link">{{ file.split('~')[0] }}</text>
+            <image class="uploaded-check" src="/static/compact/teal-circle-check.png" aria-label="已上传"/>
+            <button class="icon-button" :aria-label="'管理'+file.split('~')[0]" :disabled="!!transfer" @tap="materialActions(file,f.key)"><image class="symbol" src="/static/compact/slate-ellipsis.png"/></button>
+          </view>
+        </view>
+        <button class="link material-add" :aria-label="f.required?'添加合同':'添加其他附件'" :disabled="!!transfer" @tap="attach(f.key)">添加</button>
+      </view>
+      <view v-else-if="f.type === 'upload'">
+        <view v-for="file in list(values[f.key])" :key="file" class="kv">
+          <button v-if="existing && kind === 'intake'" class="link file-link" @tap="preview(file)">{{ file.split('~')[0] }}</button>
+          <text v-else>{{ file.split('~')[0] }}</text>
+          <button class="link" @tap="values[f.key] = list(values[f.key]).filter(k => k !== file).join('、'); if(kind==='opinions') values.placement=''">移除</button></view>
+        <text v-if="kind==='closing' && f.key==='materials' && values.type==='解除委托'" class="row-meta">请上传签署的解除合同，财务核对后再终审。</text>
+        <text v-if="stampOriginal && f.key==='materials'" class="row-meta">请上传一份 PDF 或 DOCX 原件，审批通过后由签发人盖章。</text>
+        <view v-if="kind==='opinions'">
+          <text class="row-meta">上传一份 PDF 或 Word 原件，审核通过后自动生成盖章 PDF。</text>
+          <button v-if="!values.materials" class="secondary" :disabled="!!transfer" @tap="attach(f.key)">选择意见书原件</button>
+        </view>
+        <button v-else-if="!(stampOriginal && f.key==='materials' && values[f.key])" class="secondary" :disabled="!!transfer" @tap="attach(f.key)">{{ stampOriginal && f.key==='materials' ? '选择文书原件' : '添加材料' }}</button>
+      </view>
+      <OpinionPlacement v-else-if="f.type==='opinionPosition'" :key="values.materials" :source="values.materials" :value="values.placement"
+        @change="values.placement=$event; failed=''"/>
+      <view v-else-if="f.type === 'peopleMulti' || f.type==='archiveMulti'" class="field-control">
+        <text v-if="f.type==='archiveMulti' && !f.choices.length" class="row-meta">{{ values.caseId ? '暂无可单选的材料' : '请先选择已归档案件' }}</text>
+        <picker v-else :range="f.choices.map(c => c.title)" @change="values[f.key] = join([...new Set([...list(values[f.key]),f.choices[Number($event.detail.value)].value])])">
+          <view class="input picker-input">＋ 添加</view>
+        </picker>
+        <button v-for="id in list(values[f.key])" :key="id" class="chip" @tap="values[f.key] = list(values[f.key]).filter(k => k !== id).join('、')">{{ f.choices.find(c => c.value === id)?.title }} ×</button>
+      </view>
+      <view v-else-if="f.key==='team' && !f.choices.length">
+        <button v-if="values.team" class="link" @tap="select('team','')">改为个人办理</button>
+        <text v-else>{{ f.emptyLabel }}</text>
+      </view>
+      <picker v-else-if="f.options || f.reference" class="field-control" :range="[f.emptyLabel, ...f.choices.map(c => c.title)]"
+        :value="f.choices.findIndex(c => c.value === values[f.key])+1" @change="select(f.key,f.choices[Number($event.detail.value)-1]?.value || '')">
+        <view :class="f.inlinePicker?'picker-row':''">
+          <text v-if="f.inlinePicker" class="field-label">{{ f.label }}<text v-if="f.required" class="required"> *</text></text>
+          <view class="input picker-input">{{ f.choices.find(c => c.value === values[f.key])?.title || (intake && f.key==='team' && values.team ? '原团队已不可用' : f.emptyLabel) }}</view>
+        </view>
+      </picker>
+      <picker v-else-if="f.type === 'date' || f.type === 'time'" class="field-control" :mode="f.type" :value="values[f.key]" @change="select(f.key,String($event.detail.value))">
+        <view :class="f.inlinePicker?'picker-row':''">
+          <text v-if="f.inlinePicker" class="field-label">{{ f.label }}<text v-if="f.required" class="required"> *</text></text>
+          <view class="input picker-input">{{ values[f.key] || '请选择' }}</view>
+        </view>
+      </picker>
+      <textarea v-else-if="f.type === 'textarea'" class="input textarea" :focus="focusKey===f.key" @blur="releaseFocus(f.key)" placeholder-class="hint-text" :placeholder="intake?'请填写'+f.label:''" :aria-label="f.label" v-model="values[f.key]" maxlength="4000" />
+      <input v-else class="input" :focus="focusKey===f.key" @blur="releaseFocus(f.key)" placeholder-class="hint-text" :placeholder="intake?(f.required?'请填写':'选填'):''" :aria-label="f.label" :type="f.type === 'money' || f.type === 'number' ? 'digit' : 'text'" v-model="values[f.key]" maxlength="500" />
+      <!-- #ifdef MP-WEIXIN -->
+      <button v-if="kind==='calendar' && f.key==='place'" class="link" @tap="choosePlace">在地图上选点</button>
+      <!-- #endif -->
+      <text v-if="unavailableTeam && f.key==='team' && !values.team" class="row-meta">原所属团队已不可用，保存后将按个人办理。</text>
+      <text v-if="issues[f.key]" class="field-error" role="alert">{{ issues[f.key] }}</text>
+      </view>
+      </view>
+    </view>
+    <view v-if="!intake || step===1" :class="intake && definition?.fields?.length?'form-panel section':''">
+    <view v-for="f in definition?.fields || []" :key="f.key">
+      <text class="field-label">{{ f.label }}{{ f.required ? ' *' : '' }}</text>
+      <view v-if="String(f.kind) === 'fc:upload'">
+        <text v-for="file in (extras[f.key] || [])" :key="file.lexdeskAttachment" class="row-meta">{{ file.name }}</text>
+        <button class="secondary" :disabled="!!transfer" @tap="attach(f.key,true)">添加附件</button>
+      </view>
+      <picker v-else-if="f.options?.length" :range="f.options" @change="extras[f.key] = f.options[Number($event.detail.value)]">
+        <view class="input picker-input">{{ extras[f.key] || '请选择' }}</view>
+      </picker>
+      <input v-else-if="['text','textarea','number','amount','category','date','fc:input','fc:inputNumber','fc:textarea'].includes(f.kind)" class="input"
+        :value="String(extras[f.key] || '')" @input="extras[f.key] = String($event.detail.value)" />
+      <text v-else class="muted">此控件请在网页工作台填写。</text>
+    </view>
+    </view>
+    <view v-if="transfer" class="upload-line"><text>{{ uploading ? '上传中 '+transfer.percent+'%' : '上传未完成' }}</text>
+      <button v-if="!uploading" class="link" @tap="sendFile">重试</button><button v-if="!uploading" class="link" @tap="transfer=null; failed=''">取消</button></view>
+    <text v-if="failed" class="error-banner">{{ failed }}</text>
+    <button v-if="missingFields.length>1" class="entry-issues" @tap="locate(missingFields[0].key)">
+      <text>请核对 {{ missingFields.length }} 项，点击定位</text>
+      <text>{{ missingFields.map(f => f.label).join('、') }}</text>
+    </button>
+    <view v-if="intake" class="button-row sticky-footer">
+      <button v-if="step===0" class="primary" :disabled="busy" @tap="nextStep">下一步</button>
+      <button v-if="step===1" class="secondary" :disabled="busy || !!transfer" @tap="previous">上一步</button>
+      <button v-if="step===1" class="primary" :disabled="busy || !!transfer" @tap="submit">{{ existing?'重新提交':'提交审批' }}</button>
+    </view>
+    <view v-else class="button-row sticky-footer">
+      <button v-if="kind !== 'calendar' && !existing" class="secondary" :disabled="busy || !!transfer" @tap="draft">保存本机草稿</button>
+      <button class="primary" :disabled="busy || !!transfer" @tap="submit">{{ kind === 'calendar' ? '保存日程' : workLog ? '保存日志' : directSave?'确认登记':'提交申请' }}</button>
+    </view>
+  </view>
+</template>

@@ -26,13 +26,13 @@ def validate_image(data):
 def prepare(ext, data, directory, convert):
     if ext == "pdf" and data.startswith(b"%PDF-"):
         pdf = data
-    elif ext == "docx":
+    elif ext in ("docx", "doc"):
         pdf = convert(ext, data, directory)
     else:
-        raise ValueError("合同须为 PDF 或 DOCX")
+        raise ValueError("文书须为 PDF、DOC 或 DOCX")
     reader = PdfReader(io.BytesIO(pdf))
     if reader.is_encrypted or not 1 <= len(reader.pages) <= 3000:
-        raise ValueError("请选择未加密且不超过 3000 页的合同")
+        raise ValueError("请选择未加密且不超过 3000 页的文书")
     return reader
 
 
@@ -50,11 +50,21 @@ def render(reader, number, directory, run):
 
 def prepare_page(reader, number):
     if not 1 <= number <= len(reader.pages):
-        raise ValueError("页码超出合同范围")
+        raise ValueError("页码超出文书范围")
     page = reader.pages[number - 1]
     if page.rotation:
         page.transfer_rotation_to_content()
     return page
+
+
+def opinion_size(reader, number, image):
+    # The preview and final document use the same visible page dimensions.
+    page = prepare_page(reader, number)
+    box = page.cropbox
+    with Image.open(io.BytesIO(image)) as seal:
+        ratio = seal.height / seal.width
+    width = min(42 / 25.4 * 72, float(box.width) * .45, float(box.height) * .45 / ratio)
+    return width / float(box.width), width * ratio / float(box.height)
 
 
 def apply(reader, number, image, left, top, width):

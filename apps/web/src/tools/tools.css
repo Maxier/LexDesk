@@ -24,7 +24,7 @@
 .tool-tile:hover,
 .tool-tile:focus-visible {
   background: var(--lex-selected, #f6faff);
-  border-color: #69a9ff;
+  border-color: var(--lex-accent);
 }
 .tool-icon {
   display: grid;
@@ -38,7 +38,7 @@
 }
 .tool-arrow {
   margin-inline-start: auto;
-  color: #91a2b6;
+  color: var(--lex-secondary);
   font-size: 12px;
 }
 .tool-scope {

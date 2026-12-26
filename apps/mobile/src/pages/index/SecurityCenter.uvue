@@ -1,0 +1,28 @@
+<script setup lang="ts">
+import {ref} from 'vue'
+import {changePassword} from '../../platform/api'
+const emit=defineEmits<{ changed:[]; logout:[] }>()
+const current=ref(''), next=ref(''), repeat=ref(''),busy=ref(false),message=ref('')
+const device=uni.getSystemInfoSync()
+async function save(){
+  if(busy.value)return
+  message.value=''
+  if(!current.value || next.value.length<8 || next.value===current.value || next.value!==repeat.value){
+    message.value='请填写当前密码，确认两次新密码相同、至少 8 位且与当前密码不同';return
+  }
+  busy.value=true
+  try{await changePassword(current.value,next.value);emit('changed')}
+  catch(e){message.value=(e as Error).message}
+  finally{busy.value=false}
+}
+</script>
+<template>
+  <view class="oa-card"><text class="card-title">当前设备</text><text class="meta">{{ [device.model,device.system || device.platform].filter(Boolean).join(' · ') || '当前登录设备' }}</text>
+    <button class="secondary section" @tap="emit('logout')">退出所有设备</button></view>
+  <view class="oa-card"><text class="card-title">修改密码</text><text class="meta">修改成功后，所有设备都需要重新登录。</text>
+    <text class="field-label">当前密码</text><input class="input" password v-model="current" maxlength="1024"/>
+    <text class="field-label">新密码</text><input class="input" password v-model="next" placeholder-class="hint-text" placeholder="至少 8 个字符" maxlength="1024"/>
+    <text class="field-label">确认新密码</text><input class="input" password v-model="repeat" maxlength="1024"/>
+    <text v-if="message" class="error-banner">{{ message }}</text>
+    <button class="primary section" :loading="busy" :disabled="busy || !current || !next || !repeat" @tap="save">修改密码</button></view>
+</template>

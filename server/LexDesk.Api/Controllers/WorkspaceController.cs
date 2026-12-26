@@ -14,12 +14,12 @@ public sealed class WorkspaceController(IWorkspaceService workspace) : Controlle
     public Task<WorkspaceView> Read(CancellationToken ct) => workspace.ReadAsync(HttpContext.SessionAccount(), ct);
 
     [HttpPost("attachments"), RequestSizeLimit(538_000_000), RequestFormLimits(MultipartBodyLengthLimit = 537_000_000)]
-    public async Task<IActionResult> Upload(IFormFile file, CancellationToken ct)
+    public async Task<IActionResult> Upload(IFormFile file, [FromForm] string? originalName, CancellationToken ct)
     {
         using var stream = file.OpenReadStream();
         return Ok(new
         {
-            key = await workspace.UploadAsync(HttpContext.SessionAccount(), file.FileName,
+            key = await workspace.UploadAsync(HttpContext.SessionAccount(), string.IsNullOrWhiteSpace(originalName) ? file.FileName : originalName,
             file.ContentType, stream, file.Length, ct)
         });
     }

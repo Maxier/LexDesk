@@ -1,0 +1,15 @@
+{
+  "name": "LesDesk",
+  "appid": "",
+  "description": "律所移动工作台",
+  "versionName": "0.1.26",
+  "versionCode": "126",
+  "uni-app-x": { "vapor": true },
+  "mp-weixin": {
+    "appid": "",
+    "darkmode": true,
+    "permission": { "scope.userLocation": { "desc": "用于在地图上选择日程地点" } },
+    "requiredPrivateInfos": ["chooseLocation"],
+    "setting": { "urlCheck": true, "es6": true }
+  }
+}

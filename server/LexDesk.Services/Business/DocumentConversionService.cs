@@ -23,6 +23,7 @@ public sealed class DocumentConversionService(HttpClient client, IConversionRepo
         string? error = null;
         try
         {
+            using var slot = await ConversionSlot.EnterAsync(ct);
             using var content = new StreamContent(stream);
             content.Headers.ContentLength = length;
             using var response = await client.PostAsync("convert/" + ext[1..], content, ct);

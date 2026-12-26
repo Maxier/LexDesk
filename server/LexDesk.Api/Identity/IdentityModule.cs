@@ -23,6 +23,8 @@ internal static class IdentityModule
         services.Configure<PasswordHasherOptions>(o => o.IterationCount = 210_000);
         services.AddSingleton<IPasswordHasher<Account>, PasswordHasher<Account>>();
         services.AddSingleton<IAccountPasswords, AspNetAccountPasswords>();
+        services.AddSingleton<LoginPuzzles>();
+        services.AddScoped<RememberedLogin>();
         services.AddAuthentication(Scheme).AddCookie(options =>
         {
             options.Cookie.Name = "LexDesk.Session";
@@ -39,10 +41,20 @@ internal static class IdentityModule
                     Guid.TryParse(context.Principal.FindFirstValue(Stamp), out var stamp))
                 {
                     var accounts = context.HttpContext.RequestServices.GetRequiredService<IAccountService>();
-                    var account = await accounts.FindActiveAsync(id, stamp);
+                    if (!Guid.TryParse(context.Principal.FindFirstValue(ClaimTypes.Sid),out var sessionId))
+                    {
+                        // Previously issued tickets have no session claim. Their encrypted
+                        // cookie is stable for the remaining lifetime (no sliding expiry).
+                        var ticket=context.Options.CookieManager.GetRequestCookie(context.HttpContext,context.Options.Cookie.Name!);
+                        if (string.IsNullOrEmpty(ticket)) { context.RejectPrincipal(); return; }
+                        var digest=System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(ticket));
+                        sessionId=new Guid(digest.AsSpan(0,16));
+                    }
+                    var account = await accounts.FindActiveAsync(id, stamp, sessionId);
                     if (account is not null)
                     {
                         context.HttpContext.Items[typeof(Account)] = account;
+                        context.HttpContext.Items[ClaimTypes.Sid] = sessionId;
                         return;
                     }
                 }
@@ -61,9 +73,15 @@ internal static class IdentityModule
         services.AddRateLimiter(o =>
         {
             o.RejectionStatusCode = 429;
+            o.AddPolicy("login-puzzle", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "local",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
             o.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
                 context.Connection.RemoteIpAddress?.ToString() ?? "local",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1) }));
+            o.AddPolicy("password-change", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "local",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 8, Window = TimeSpan.FromMinutes(1) }));
         });
     }
 

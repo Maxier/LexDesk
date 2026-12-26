@@ -1,14 +1,16 @@
+import { letterFormats } from './officeLetter'
+
 export const groups = [
   ['work', '工作台', 'home:我的工作台 messages:消息中心 calendar:我的日程 tools:办公工具'],
   ['cases', '案件管理', 'intake:受案申请 conflicts:利益冲突审查 cases:案件台账 closing:结案与解除'],
   ['projects', '项目管理', 'projects:项目台账 projectTasks:我的项目任务 projectStats:项目统计'],
   ['clients', '客户与顾问', 'clients:客户与当事人 advisers:法律顾问台账 services:客情与服务记录'],
   ['approval', '审批中心', 'launch:发起申请 pending:待我审批 initiated:我发起的 handled:我已办理 exceptions:流程异常'],
-  ['letters', '函件与用印', 'letters:开函申请 seals:用章申请 issued:签发与用印台账 sealLibrary:印章维护'],
+  ['letters', '函件与用印', 'letters:开函申请 opinions:合同审查意见书 seals:用章申请 issued:签发与用印台账 sealLibrary:印章维护'],
   [
     'finance',
     '合同与财务',
-    'contracts:合同与应收 receipts:到账与认领 invoices:发票管理 deposits:押金与退还 expenses:费用报销 shares:创收与分配',
+    'contracts:合同与应收 receipts:到账与认领 invoices:发票管理 deposits:押金登记表 expenses:费用报销 shares:创收与分配',
   ],
   ['archives', '卷宗档案', 'files:电子卷宗 archives:归档验收 archived:档案台账 loans:借阅与归还'],
   [
@@ -16,11 +18,11 @@ export const groups = [
     '行政办公',
     'directory:通讯录 notices:公告通知 library:律所资料库 office:日常申请与工作日志',
   ],
-  ['reports', '统计报表', 'business:业务统计 financial:财务统计'],
+  ['reports', '统计报表', 'firmAnalytics:经营分析 lawyerAnalytics:律师个人分析 business:业务统计 financial:财务统计'],
   [
     'settings',
     '系统设置',
-    'people:人员管理 departments:部门管理 roles:角色管理 permissions:权限管理 flows:流程配置 forms:表单设计器 rules:业务规则与模板 imports:历史台账补录 audit:操作记录',
+    'people:人员管理 departments:部门管理 roles:角色管理 permissions:权限管理 flows:流程配置 forms:表单设计器 dictionaries:字典管理 rules:业务规则与模板 imports:历史台账补录 audit:操作记录',
   ],
 ].map(([id, name, entries]) => ({
   id,
@@ -55,9 +57,10 @@ export interface Row {
 }
 export interface Store {
   launches?: import('./applicationForm').LaunchDefinition[]
-  flowRoutes?: { business: string; team: string; releaseId?:string; name?:string; version?:number }[]
+  flowRoutes?: { business: string; team: string; releaseId?:string; name?:string; version?:number; depositBranch?:boolean }[]
   version: number
   serial: number
+  intakeSerials?: Record<string, number>
   rows: Row[]
 }
 export interface Field {
@@ -87,7 +90,7 @@ const sel = (key: string, label: string, s: string, required = true) =>
 const name = (label: string) => t('title', label, 'text', true)
 const memo = t('note', '备注／依据', 'textarea')
 const member = t('lawyer', '承办律师', 'people', true),
-  team = t('team', '所属团队', 'teams', true)
+  team = t('team', '所属团队', 'teams', false)
 const matter = t('caseId', '关联案件', 'case'),
   amount = t('amount', '金额（元）', 'money', true),
   date = (key: string, label: string) => t(key, label, 'date', true)
@@ -126,7 +129,7 @@ define('roles', '角色', 'scope members actions', [
 ])
 define('flows', '流程模板', 'process reviewer fallback version', [
   name('模板名称'),
-  sel('process', '适用业务', '受案/开函/用章/开票/退押/归档/报销/借阅/日常申请/项目审批'),
+  sel('process', '适用业务', '受案/开函/解除合同/用章/合同审查意见书/开票/归档/报销/借阅/日常申请/项目审批'),
   t('teams', '适用团队（留空为全所）', 'teamsMulti'),
   t('reviewer', '首节点角色', 'role', true),
   t('nextRole', '后续复核角色', 'role'),
@@ -142,16 +145,24 @@ define('flows', '流程模板', 'process reviewer fallback version', [
 ])
 define('rules', '规则', 'type value version effective', [
   name('规则名称'),
-  sel('type', '规则类型', '案号/收费标准/风险代理准入/笔录日期容差/函号/文书模板/首函押金/归档材料'),
+  sel('type', '规则类型', '案号/档号/收费标准/风险代理准入/笔录日期容差/函号/文书模板/首函押金/归档材料/办案计算'),
   t('value', '规则内容或金额', 'textarea', true),
+  t('parameters','标准参数','textarea'),
+  t('basis','核对依据／文号'),
   t('applies', '适用范围', 'text', false),
   date('effective', '生效日'),
   memo,
 ])
 define('imports', '补录行', 'type oldNo amount mapping', [
   name('记录名称'),
-  sel('type', '历史样表', '案件/合同/公函/押金期初/档案'),
+  sel('type', '历史样表', '案件/合同/用印/公函/押金期初/档案'),
   t('oldNo', '原台账编号', 'text', true),
+  t('recipient','用印去向'),
+  sel('caseType', '案件类型', caseTypes, false),
+  t('client', '委托方'), t('opponent', '对方当事人'),
+  t('originalDate', '原受案日期', 'date'),
+  sel('caseState', '原案件状态', '办理中/待归档/已归档', false),
+  t('lawyer','承办律师','people'), t('team','所属团队','teams'), sel('secret','保密级别','普通/密案', false),
   matter,
   amount,
   t('expected', '原账金额（元）', 'money'),
@@ -178,6 +189,7 @@ define('clients', '主体', 'type alias identity phone', [
   t('identity', '脱敏证件／统一信用代码'),
   t('phone', '联系电话'),
   t('contact', '联系人'),
+  t('materials', '客户档案材料', 'upload'),
   team,
   memo,
 ])
@@ -192,6 +204,7 @@ define('advisers', '顾问合同', 'client lawyer start end', [
   date('start', '服务起始'),
   date('end', '服务截止'),
   amount,
+  t('materials', '顾问合同附件', 'upload'),
   sel('exempt', '系列案件免押', '否/是'),
 ])
 define('services', '服务记录', 'client type nextDate lawyer', [
@@ -204,7 +217,7 @@ define('services', '服务记录', 'client type nextDate lawyer', [
   t('letterId', '关联函件', 'letter'),
   memo,
 ])
-define('intake', '受案申请', 'type client lawyer team', [
+define('intake', '受案申请', 'intakeNo type client lawyer team', [
   name('案件名称'),
   sel('type', '案件类型', caseTypes),
   t('client', '委托方／委托家属', 'party', true),
@@ -214,7 +227,7 @@ define('intake', '受案申请', 'type client lawyer team', [
   t('subject', '案由或项目内容', 'textarea', true),
   t('serviceTerm', '非诉服务期间'),
   member,
-  team,
+  { ...team, required: false },
   t('assistants', '协办人员', 'peopleMulti'),
   sel('secret', '保密级别', '普通/密案'),
   sel('feeType', '收费方式', '固定收费/风险代理'),
@@ -224,17 +237,24 @@ define('intake', '受案申请', 'type client lawyer team', [
   date('applied', '申请日期'),
   date('signed', '签约日期'),
   date('interview', '笔录日期'),
-  t('materials', '受案附件', 'upload', true),
+  t('contractFiles', '合同上传', 'upload', true),
+  t('otherFiles', '其他附件', 'upload'),
   t('feeBasis', '适用收费依据', 'textarea', true),
 ])
 define('closing', '结案登记', 'caseId type day settlement', [
   matter,
-  sel('type', '办理类型', '正常结案/解除委托'),
+  sel('type', '办理类型', '正常结案/解除委托/其他特殊原因'),
   date('day', '办结日期'),
   t('contract', '原合同', 'contract'),
+  t('materials', '办结证明材料', 'upload'),
   t('result', '办结结果／解除原因', 'textarea', true),
   t('settlement', '款项结算安排', 'textarea', true),
 ])
+const sealSubjects = [
+  t('adviserId','关联顾问单位','adviser'),
+  t('representedName','委托方名称（利冲核查）'),
+  t('opposingName','相对方名称（利冲核查）'),
+]
 define('letters', '开函申请', 'caseId type recipient copies', [
   name('函件事由'),
   sel('path', '开函路径', '已登记案件/历史案件/刑事临时事项'),
@@ -242,12 +262,29 @@ define('letters', '开函申请', 'caseId type recipient copies', [
   t('oldNo', '旧案号／临时事项号'),
   t('proof', '补录或特批依据'),
   date('due', '办理／补登期限'),
-  sel('type', '函种', '代理公函/刑事会见函/律师函/介绍信/调查专用证明'),
+  sel('type', '函类', '案件公函/律师函/会见函/所函'),
+  sel('documentMode', '文书来源', '模板生成/上传原件', false),
+  t('letterFormat', '公函格式', 'select', false, letterFormats),
+  t('materials', '函件原件', 'upload'),
+  t('sealMode', '用印方式', 'select', false, ['线下用印','图片盖章']),
+  t('seal', '申请印章类别', 'select', false, ['律所公章','业务专用章','其他印章','签发时选择']),
+  sel('representedParty', '代理哪一方', '原告/被告', false), t('plaintiff', '原告'), t('defendingParty', '被告'),
+  t('letterLawyer', '承办律师姓名'), t('lawyerPhone', '律师电话'),
+  t('secondLawyer', '第二位律师姓名'), t('secondPhone', '第二位律师电话'),
+  t('suspect', '犯罪嫌疑人／被告人'), t('principal', '委托人'),
+  t('cause', '案由'),
   t('party', '函件当事人', 'text', true),
   t('recipient', '收件单位', 'text', true),
   t('copies', '份数', 'number', true),
   t('client', '关联客户', 'client'),
+  ...sealSubjects,
   memo,
+])
+define('opinions', '合同审查意见书', 'recipient caseId issuedDay', [
+  name('意见书名称'), t('recipient', '收件单位或个人', 'text', true), matter,
+  ...sealSubjects,
+  t('materials', '意见书原件', 'upload', true),
+  t('placement', '盖章位置', 'opinionPosition'), memo,
 ])
 export const sealCategories = ['律所公章','业务专用章','合同专用章','财务专用章','其他印章']
 define('seals', '用章申请', 'caseId type recipient copies', [
@@ -255,6 +292,7 @@ define('seals', '用章申请', 'caseId type recipient copies', [
   sel('type', '文书用途', '介绍信/调查专用证明/人口信息查询/律师函/法律意见书/投标报价/其他/合同'),
   matter,
   t('client', '关联客户', 'client'),
+  ...sealSubjects,
   t('sealMode', '用印方式', 'select', false, ['线下用印','图片盖章']),
   t('seal', '申请印章类别', 'select', true, [...sealCategories, '签发时选择']),
   t('recipient', '去向', 'text', true),
@@ -279,6 +317,8 @@ define('receipts', '到账', 'payer amount day voucher', [
   amount,
   date('day', '到账日'),
   t('voucher', '到账凭证号', 'text', true),
+  t('contract', '关联合同期次', 'contract'),
+  t('otherMatter', '关联项目／顾问合同', 'otherMatter'),
   matter,
   memo,
 ])
@@ -286,6 +326,7 @@ define('invoices', '开票申请', 'caseId buyer amount ticket', [
   name('开票事项'),
   matter,
   t('contract','关联合同期次','contract'),
+  t('otherMatter', '关联项目／顾问合同', 'otherMatter'),
   t('buyer', '发票抬头', 'text', true),
   t('taxId', '税号／身份标识', 'text', true),
   amount,
@@ -379,8 +420,10 @@ export const aliases: Record<string, string> = {
 }
 export const processNames: Record<string, string> = {
   intake: '受案',
+  closing: '解除合同',
   letters: '开函',
   seals: '用章',
+  opinions: '合同审查意见书',
   invoices: '开票',
   deposits: '退押',
   archives: '归档',
@@ -390,7 +433,11 @@ export const processNames: Record<string, string> = {
 }
 export const actions = ['编辑', '审批', '导出', '配置']
 export const metaLabels: Record<string, string> = {
-  actual: '票面金额（元）',
+  actual: '票面金额（元）', financeReceived:'实收律师费（元）', refundDue:'应退律师费（元）', refundPaid:'已退律师费（元）',
+  refundVoucher:'退款凭证号',financeNote:'财务核对说明',financeCheckedBy:'核对人',financeCheckedAt:'财务核对时间',
+  conflictFlag:'利冲结果',conflictCheckedAt:'利冲核查时间',conflictDecision:'利冲处置',adviserId:'关联顾问单位',
+  postedFee:'已核销律师费（元）',depositCheckedBy:'押金核验人',closingChecklist:'归档必交材料',
+  letterStage:'开函顺序',letterDeposit:'押金核验',depositDue:'首函应交（元）',verifiedDeposit:'已核押金（元）',
   id: '单据号',
   owner: '发起人',
   team: '团队',
@@ -403,6 +450,7 @@ export const metaLabels: Record<string, string> = {
   archiveNo: '档号',
   voucher: '凭证',
   ticket: '票号',
+  intakeNo: '受案编号',
   caseNo: '所内案号',
   handler: '经办人',
   status: '状态',
@@ -414,6 +462,7 @@ export const metaLabels: Record<string, string> = {
   note: '说明',
   recipient: '接收人',
   issuedNo: '函号',
+  letterNo: '公函编号', letterDate: '成文日期', letterBody: '公函正文',
   currentRole: '当前经办角色',
   source: '业务单号',
   due: '到期日期',
@@ -433,4 +482,7 @@ export const metaLabels: Record<string, string> = {
   type: '类型',
   check: '验收项目',
   paidDay: '支付日期',
+  archivedDay: '归档日期',
+  handledDay: '办理日期',
+  paymentFailure: '付款失败原因',
 }

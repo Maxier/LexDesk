@@ -9,6 +9,11 @@ const vite = await createServer({
   logLevel: 'error',
 })
 after(() => vite.close())
+const {editBase, editChanges} = await vite.ssrLoadModule('/src/domain/editBase.ts')
+function editFields(s,kind,id,values) {
+  const original = id ? editBase(get(s,id)) : undefined
+  return {original, values:editChanges(kind,values,original)}
+}
 const { seed, day } = await vite.ssrLoadModule('/src/demo/seed.ts')
 const {
   get,
@@ -27,6 +32,162 @@ const { groups } = await vite.ssrLoadModule('/src/demo/catalog.ts')
 const { recordConflictCheck, view } = await vite.ssrLoadModule('/src/domain/workspace.ts')
 const { readReview } = await vite.ssrLoadModule('/src/domain/conflictReview.ts')
 const { query } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+
+test('受案团队只允许已启用的授权团队，无团队时可保存草稿并走全所审批', async () => {
+  const { execute } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+  const { assignableTeams } = await vite.ssrLoadModule('/src/domain/model.ts')
+  const s = seed()
+  const teams = id => {
+    const scoped = view(s, id, [])
+    return assignableTeams(scoped, get(scoped,id)).map(t => t.id)
+  }
+  const submit = (id, team, send = false) => execute(s, 'p3', 'cases', {
+    type: 'save', kind: 'intake', id, send,
+    ...editFields(s,'intake',id,{
+      title: '受案团队校验', type: '民事', lawyer: 'p3', team, secret: '普通',
+      client: '甲公司', opponent: '乙公司', subject: '买卖合同', feeType: '固定收费',
+      amount: '5000', feeBasis: '测试收费指引', contractFiles: '签署件.pdf',
+      applied: day(), signed: day(), interview: day(),
+    }),
+  })
+  assert.deepEqual(teams('p3'), ['t1'])
+  assert.deepEqual(teams('p1'), ['t1','t2'])
+  assert.throws(() => submit(undefined, 't2'), /团队超出当前授权范围/)
+  assert.throws(() => submit(undefined, 'd1', true), /团队超出当前授权范围/)
+  submit(undefined, 't1')
+  const draft = of(s, 'intake').find(r => r.title === '受案团队校验')
+  assert.equal(draft.team, 't1')
+  assert.equal(draft.status, '草稿')
+  const authorized = structuredClone(s)
+  execute(authorized, 'p3', 'cases', { type:'action', id:draft.id, action:'提交审批' })
+  assert.equal(of(authorized,'tasks').find(t => t.data.source === draft.id).team, 't1')
+  get(s,'t1').status = '停用'
+  assert.deepEqual(teams('p1'), ['t2'])
+  assert.deepEqual(teams('p3'), [])
+  assert.throws(() => submit(draft.id, 't1', true), /团队超出当前授权范围/)
+  get(s,'p3').data.teams = ''
+  assert.throws(() => execute(s,'p3','cases',{type:'action',id:draft.id,action:'提交审批'}), /团队超出当前授权范围/)
+  submit(draft.id, '')
+  assert.equal(draft.team, '')
+  submit(draft.id, '', true)
+  const task = of(s,'tasks').find(t => t.data.source === draft.id)
+  assert.equal(task.team, '')
+  assert.equal(task.data.engineAction, '提交')
+})
+
+test('通用审批只向流程引擎转交命中利冲的处置结论', async () => {
+  const {review}=await vite.ssrLoadModule('/src/domain/model.ts')
+  for (const [kind,flag,expected] of [['loans','',''],['seals','未命中',''],['seals','需复核','排除同名或误判']]) {
+    const s=seed(),actor=get(s,'p1')
+    const source={id:'review-record',kind,status:'审批中',caseId:'',data:{type:'合同',representedName:'模拟核查主体',conflictFlag:flag}}
+    s.rows.push(source)
+    const task={status:'审批中',data:{source:source.id,engine:'flowable',candidateIds:actor.id}}
+    review(s,actor,task,'通过',{note:'核对模拟业务',disposition:'排除同名或误判'})
+    assert.equal(task.data.engineDisposition,expected)
+  }
+})
+
+test('个人案件按权限筛选，关联单据和统计不自动挂到经办人的团队', async () => {
+  const { insert } = await vite.ssrLoadModule('/src/domain/model.ts')
+  const { display } = await vite.ssrLoadModule('/src/domain/ledger.ts')
+  const { personalIntakeFilter } = await vite.ssrLoadModule('/src/domain/intakeForm.ts')
+  const { reportLines, reportGroup } = await vite.ssrLoadModule('/src/domain/reports.ts')
+  const { analytics } = await vite.ssrLoadModule('/src/domain/analytics.ts')
+  const s = seed(), admin = get(s,'p1'), c = get(s,'case0')
+  c.team = ''
+  c.data.assistants = ''
+  get(s,'p4').data.teams = ''
+  assert.equal(canSee(s, get(s,'p4'), c), false)
+  const personal = personalIntakeFilter.value
+  const list = (id, page, team) => query(s,id,'cases',{page, intent:'list', team},[]).rows
+  assert.deepEqual(list('p2','cases',personal).map(r=>r.id), [c.id])
+  assert.deepEqual(list('p4','cases',personal), [])
+  assert.ok(!list('p1','cases','t1').some(r=>r.id===c.id))
+  assert.equal(display(s,c,'team'), '个人办理')
+  assert.ok(query(s,'p1','cases',{page:'cases',intent:'export',team:personal},[]).rows[0].includes('个人办理'))
+  const letter = insert(s,'letters','案件函件','已签发',admin,{},c.id)
+  assert.equal(letter.team, '')
+  const contract = insert(s,'contracts','委托合同','履行中',admin,{amount:'5000'},c.id)
+  contract.team = 't1' // Earlier records could retain the operator's team.
+  const lines = reportLines(s,admin,true,['',''],personal,'').合同应收
+  const line = lines.find(l=>l.r.id===contract.id)
+  assert.equal(reportGroup(s,line,'团队'),'个人办理')
+  assert.ok(!reportLines(s,admin,true,['',''],'t1','').合同应收.some(l=>l.r.id===contract.id))
+  const grouped = analytics(s,admin,'firmAnalytics',3).teams.find(t=>t.id==='')
+  assert.equal(grouped.name,'个人办理')
+  assert.equal(grouped.active,1)
+})
+
+test('日程地图坐标随地点保存，网页修改地址后清除旧坐标', async () => {
+  const { execute } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+  const s = seed()
+  const fields = {title:'地图选点校验',type:'开庭',day:day(30),time:'08:15',endTime:'08:45',person:'p3',repeat:'不重复',place:'第一法庭'}
+  function saveEvent(values, id) {
+    execute(s,'p3','work',{type:'save',kind:'calendar',id,...editFields(s,'calendar',id,values)})
+  }
+  assert.throws(()=>saveEvent({...fields,latitude:'91',longitude:'114'}),/坐标无效/)
+  saveEvent({...fields,latitude:'22.5',longitude:'114.1'})
+  const event = of(s,'calendar').find(r=>r.title===fields.title)
+  assert.equal(event.data.mapPlace,fields.place)
+  saveEvent(fields,event.id)
+  assert.equal(event.data.longitude,'114.1')
+  saveEvent({...fields,place:'第二法庭'},event.id)
+  assert.equal(event.data.mapPlace,'')
+  assert.equal(event.data.latitude,'')
+})
+
+test('分析按可见案件、实际承办关系和业务日期汇总，不把押金计入核销', async () => {
+  const { analytics } = await vite.ssrLoadModule('/src/domain/analytics.ts')
+  const s = seed()
+  s.rows = s.rows.filter(r => ['people','roles','departments'].includes(r.kind))
+  const add = (kind, id, data, status = '办理中', team = 't1', owner = 'p3', caseId = '') =>
+    s.rows.push({ kind, id, title: id, status, team, owner, caseId, data, date: '2026-12-01', history: [] })
+  add('intake','old',{ caseNo:'A', approved:'2025-01-12', lawyer:'p3', type:'民事' })
+  add('intake','current',{ caseNo:'B', approved:'2026-12-12', lawyer:'p2', assistants:'p3', type:'顾问' }, '待归档')
+  add('intake','other',{ caseNo:'C', approved:'2026-11-03', lawyer:'p4', type:'刑事' }, '办理中','t2')
+  add('intake','secret',{ caseNo:'D', approved:'2026-12-03', lawyer:'p4', secret:'密案' }, '办理中','t2','p4')
+  add('closing','closed',{day:'2027-01-02'},'已办结','t1','p2','current')
+  add('contracts','contract',{amount:'42.01'},'已生效','t1','p3','current')
+  add('contracts','contingent',{amount:'500',feeType:'风险代理'},'已生效','t1','p3','current')
+  add('receipts','receipt',{allocations:JSON.stringify([{contract:'contract',fee:'42.01',deposit:'100',date:'2027-01-03'}])},'已认领')
+  add('calendar','own',{day:'2027-01-11',person:'p3'},'已安排')
+  add('calendar','outside',{day:'2027-01-12',person:'p3'},'已安排')
+  add('calendar','delegated',{day:'2027-01-11',person:'p2'},'已安排')
+  add('calendar','weekly',{day:'2026-12-29',person:'p3',type:'开庭',repeat:'每周'},'已安排')
+  const asOf = '2027-01-05'
+  const firm = analytics(s, get(s,'p1'), 'firmAnalytics', 3, asOf)
+  assert.equal(firm.start, '2026-11-01')
+  assert.deepEqual(firm.totals, { received:2, closed:1, active:2 })
+  assert.deepEqual(firm.months.map(m => [m.received,m.closed]), [[1,0],[1,0],[0,1]])
+  assert.equal(firm.fees, 4201)
+  assert.deepEqual(firm.finance.months.map(m => [m.accrued,m.collected]), [[0,0],[4201,0],[0,4201]])
+  assert.equal(firm.finance.accrued,4201)
+  assert.equal(firm.work,null)
+  assert.equal(firm.teams.length, 2)
+  const mine = analytics(s, get(s,'p3'), 'lawyerAnalytics', 3, asOf)
+  assert.deepEqual(mine.totals, { received:1, closed:1, active:1 })
+  assert.deepEqual(mine.scheduled.map(r => [r.id,r.date]), [['weekly','2027-01-05'],['own','2027-01-11']])
+  assert.equal(mine.work.lead,1)
+  assert.equal(mine.work.assist,0)
+  assert.deepEqual(mine.work.aging.map(b => b.lead), [0,0,0,1])
+  assert.deepEqual(mine.work.completed.map(c => [c.id,c.days]), [['current',21]])
+  assert.equal(mine.work.medianDays,21)
+  assert.equal(mine.finance,null)
+  assert.deepEqual(mine.teams, [])
+  assert.equal(mine.fees, null)
+  const team = analytics(s, get(s,'p4'), 'firmAnalytics', 3, asOf)
+  assert.deepEqual(team.teams.map(t => t.id), ['t2'])
+  assert.equal(team.fees, null)
+  assert.equal(team.finance, null)
+  add('intake','assisted',{caseNo:'E',approved:'2026-10-07',lawyer:'p2',assistants:'p3'})
+  add('intake','dual',{caseNo:'F',approved:'2026-12-06',lawyer:'p3',assistants:'p3'})
+  const aged = analytics(s, get(s,'p3'), 'lawyerAnalytics', 12, asOf).work
+  assert.equal(aged.lead,2)
+  assert.equal(aged.assist,1)
+  assert.deepEqual(aged.aging.map(b => [b.lead,b.assist]), [[1,0],[0,1],[0,0],[1,0]])
+  assert.throws(() => query(s,'p3','reports',{page:'firmAnalytics'},[]), /无权/)
+  assert.throws(() => query(s,'p1','reports',{page:'firmAnalytics',months:'100'},[]), /统计期间/)
+})
 
 test('P1 工作日志汇总使用业务日期，排除同日请假并跨越列表分页', () => {
   const s=seed(), p=get(s,'p1'), date='2050-01-01'
@@ -158,9 +319,63 @@ function send(s, person, id) {
 function approve(s, person, task, values = {}) {
   perform(s, person, task, '通过', values)
 }
-test('48 pages, grants, membership changes, account uniqueness and original actor snapshots', () => {
+test('解除合同只在财务核对与终审完成后办结，并建立归档草稿',()=>{
+  const s=seed(),values={caseId:'case0',type:'解除委托',day:day(),result:'协商解除',settlement:'待核对',materials:'解除合同.pdf'}
+  const id=write(s,'p2','closing',values)
+  assert.equal(get(s,id).status,'草稿')
+  const t=send(s,'p2',id)
+  assert.equal(get(s,'case0').status,'办理中')
+  assert.throws(()=>write(s,'p2','closing',values),/已有解除/)
+  assert.throws(()=>approve(s,'p5',t),/实收/)
+  const money={financeReceived:get(s,id).data.postedFee,refundDue:'100',refundPaid:'100'}
+  assert.throws(()=>approve(s,'p5',t,{...money,refundPaid:'0'}),/实退/)
+  assert.throws(()=>approve(s,'p5',t,money),/凭证/)
+  approve(s,'p5',t,{...money,refundVoucher:'TEST'})
+  assert.equal(get(s,'case0').status,'办理中')
+  assert.equal(get(s,id).data.financeCheckedBy,'p5')
+  assert.equal(get(s,id).data.refundPaid,'100.00')
+  perform(s,'p1',t,'退补',{note:'重新核对'})
+  assert.equal(get(s,'case0').status,'办理中')
+  const resubmit=send(s,'p2',id)
+  assert.ok(!get(s,id).data.financeCheckedBy)
+  approve(s,'p5',resubmit,{...money,refundVoucher:'TEST'})
+  approve(s,'p1',resubmit)
+  assert.equal(get(s,'case0').status,'待归档')
+  assert.equal(get(s,id).status,'已办结')
+  assert.equal(get(s,get(s,id).data.archiveId).owner,'p2')
+  assert.throws(()=>approve(s,'p1',resubmit))
+  const late=write(s,'p2','letters',{title:'补函',path:'已登记案件',caseId:'case0',type:'案件公函',party:'测试',recipient:'机构',copies:'1',documentMode:'上传原件',materials:'原件.pdf'})
+  assert.throws(()=>send(s,'p2',late),/办结/)
+})
+test('解除撤回或拒绝均不结束案件',()=>{
+  for(const action of ['撤回','拒绝']){
+    const s=seed(),id=write(s,'p2','closing',{caseId:'case0',type:'解除委托',day:day(),result:'协商解除',settlement:'待核对',materials:'解除合同.pdf'})
+    const t=send(s,'p2',id)
+    perform(s,action==='撤回'?'p2':'p5',t,action,{note:'待确认'})
+    assert.equal(get(s,'case0').status,'办理中')
+    assert.ok(!get(s,id).data.archiveId)
+  }
+})
+test('八类用印重新核查利冲，仅人口查询强制关联案件',()=>{
+  for(const type of ['法律意见书','介绍信','调查专用证明','律师函','人口信息查询','投标报价','其他','合同']){
+    const s=seed(),v={title:type+'测试',type,seal:'律所公章',recipient:'测试机构',copies:'1',materials:'样稿.pdf',sealMode:'线下用印'}
+    const id=write(s,'p2','seals',v)
+    if(type==='人口信息查询'){
+      assert.throws(()=>send(s,'p2',id),/案件/)
+      write(s,'p2','seals',{...v,caseId:'case0'},id)
+    }
+    const t=send(s,'p2',id)
+    assert.ok(get(s,id).data.conflictCheckedAt)
+    if(issues(s,get(s,id)).length)assert.throws(()=>approve(s,'p6',t),/处置/)
+    approve(s,'p6',t,{disposition:'排除同名或误判',note:'核实'})
+    perform(s,'p6',id,'登记签发')
+    assert.ok(get(s,id).data.issuedNo,type)
+  }
+})
+test('52 pages, grants, membership changes, account uniqueness and original actor snapshots', () => {
   const s = seed()
-  assert.equal(groups.flatMap((g) => g.pages).length, 48)
+  assert.equal(groups.flatMap((g) => g.pages).length, 52)
+  assert.ok(groups.find(g=>g.id==='settings').pages.some(p=>p.key==='dictionaries'))
   const role = write(s, 'p1', 'roles', {
     title: '专案协办',
     menus: 'home、cases',
@@ -194,6 +409,49 @@ test('48 pages, grants, membership changes, account uniqueness and original acto
   tx(s, (d) => remove(d, get(d, 'p1'), get(d, role)))
   assert.equal(get(s, person).status, '已删除')
 })
+test('旧受案分开回显合同和其他附件，移除合同后再次提交须重新上传', async () => {
+  const { execute } = await vite.ssrLoadModule('/src/domain/workspace.ts')
+  const s = seed(), draft = get(s, 'case11')
+  delete draft.data.contractFiles
+  delete draft.data.otherFiles
+  draft.data.materials = '签字扫描件.pdf、笔录.jpg'
+  draft.data.applicationForm = JSON.stringify({
+    definition:{fields:[{key:'contractFiles',kind:'fc:upload'}]},
+    answers:{contractFiles:[{lexdeskAttachment:'签字扫描件.pdf'}]},
+  })
+  const original = editBase(draft)
+  assert.equal(original.contractFiles,'签字扫描件.pdf')
+  assert.equal(original.otherFiles,'笔录.jpg')
+  assert.equal(get(view(s,draft.owner,[]),draft.id).data.contractFiles,original.contractFiles)
+  execute(s,draft.owner,'cases',{type:'save',kind:'intake',id:draft.id,original,
+    values:{contractFiles:'',otherFiles:'笔录.jpg、合同说明.txt'}})
+  assert.equal(draft.data.materials,'笔录.jpg、合同说明.txt')
+  assert.equal(editBase(draft).contractFiles,'')
+  assert.throws(()=>execute(s,draft.owner,'cases',{type:'action',id:draft.id,action:'提交审批'}),/请上传合同附件/)
+})
+test('受案按全所、年度、案类编号，改类重新取号，列表可查询并导出', () => {
+  const s = seed()
+  s.rows = s.rows.filter(r => r.kind !== 'intake')
+  delete s.intakeSerials
+  const year = day().slice(0,4)
+  const draft = (user, type, team, id) => write(s,user,'intake',{title:'测试受案',type,team},id)
+  const a = draft('p1','民事','t1'), b = draft('p4','民事','t2')
+  const c = draft('p2','刑事',''), d = draft('p2','行政','')
+  const number = id => get(s,id).data.intakeNo
+  assert.deepEqual([a,b,c,d].map(number), ['民代字第001','民代字第002','刑代字第001','行代字第001']
+    .map(n => '（'+year+'）鄂三立律'+n+'号'))
+  assert.ok(!get(s,a).data.caseNo)
+  draft('p1','民事','',a)
+  assert.equal(number(a),'（'+year+'）鄂三立律民代字第001号')
+  draft('p1','刑事','',a)
+  assert.equal(number(a),'（'+year+'）鄂三立律刑代字第002号')
+  draft('p1','民事','',a)
+  assert.equal(number(a),'（'+year+'）鄂三立律民代字第003号')
+  const criteria = {page:'intake',word:number(a)}
+  assert.deepEqual(query(s,'p1','cases',{...criteria,intent:'list'},[]).rows.map(r=>r.id),[a])
+  const result = query(s,'p1','cases',{...criteria,intent:'export'},[])
+  assert.equal(result.rows[0][result.headers.indexOf('受案编号')],number(a))
+})
 test('intake, self-recusal, supplement, approval version snapshot and one case number', () => {
   const s = seed(),
     v = {
@@ -203,15 +461,21 @@ test('intake, self-recusal, supplement, approval version snapshot and one case n
       team: 't1',
       client: '甲方演示',
       opponent: '乙方演示',
-      materials: '签字合同.pdf',
+      contractFiles: '', otherFiles: '笔录.pdf、风险告知书.pdf、合同附件.pdf',
     }
   delete v.caseNo
   delete v.approved
   const id = write(s, 'p2', 'intake', v)
-  assert.throws(() => send(s, 'p2', id), /笔录/)
-  v.materials = '签字合同.pdf、笔录.pdf、风险告知书.pdf'
+  const number = get(s,id).data.intakeNo
+  assert.match(number, /^（\d{4}）鄂三立律民代字第\d{3}号$/)
+  assert.notEqual(number, get(s,'case0').data.intakeNo)
+  assert.throws(() => send(s, 'p2', id), /合同附件/)
+  v.contractFiles = '签字扫描件.pdf'
+  v.team = ''
   write(s, 'p2', 'intake', v, id)
   let t = send(s, 'p2', id)
+  assert.equal(get(s, id).team, '')
+  assert.equal(get(s, t).team, '')
   assert.ok(!candidates(s, get(s, t)).some((p) => p.id === 'p2'))
   assert.throws(() => approve(s, 'p2', t), /回避/)
   perform(s, 'p1', t, '退补', { note: '请补收费依据' })
@@ -221,7 +485,8 @@ test('intake, self-recusal, supplement, approval version snapshot and one case n
   approve(s, 'p1', t)
   assert.equal(get(s, t).data.node, '收费依据复核')
   approve(s, 'p1', t)
-  assert.ok(get(s, id).data.caseNo)
+  assert.equal(get(s,id).data.intakeNo,number)
+  assert.equal(get(s,id).data.caseNo,number)
   assert.throws(() => approve(s, 'p1', t), /办理/)
   assert.equal(get(s, t).history.filter((h) => h.snapshot).length, 2)
 })
@@ -303,7 +568,8 @@ test('contract and receipts, split allocations, advance invoice, first and subse
     caseId: id,
     type: '代理公函',
     party: '第二当事人',
-    recipient: '仲裁机构',
+    recipient: '人民法院',
+    representedParty:'被告', plaintiff:'第一当事人', defendingParty:'第二当事人', letterLawyer:'甲律师',lawyerPhone:'13800000001',
     copies: '1',
   })
   approve(s, 'p6', send(s, 'p2', lt))
@@ -317,16 +583,88 @@ test('contract and receipts, split allocations, advance invoice, first and subse
     type: '代理公函',
     party: '委托人',
     recipient: '法院',
+    representedParty:'原告', plaintiff:'委托人', defendingParty:'对方', letterLawyer:'甲律师',lawyerPhone:'13800000001',
     copies: '1',
   })
-  approve(s, 'p6', send(s, 'p2', first))
-  assert.throws(() => perform(s, 'p6', first, '登记签发'), /押金/)
+  const reviewFirst=send(s,'p2',first)
+  assert.equal(get(s,first).data.letterStage,'首函')
+  assert.equal(get(s,reviewFirst).data.currentRole,'finance')
+  assert.throws(()=>approve(s,'p6',reviewFirst))
+  assert.throws(()=>approve(s,'p5',reviewFirst),/首函押金/)
+  assert.ok(!get(s,first).data.letterNo)
+  perform(s,'p5','case4','登记收押',{amount:'500',voucher:'TEST-01'})
+  approve(s,'p5',reviewFirst)
+  assert.equal(get(s,reviewFirst).data.currentRole,'admin')
+  assert.equal(get(s,first).data.depositCheckedBy,'p5')
+  approve(s,'p6',reviewFirst)
+  perform(s,'p6',first,'登记签发')
+  const again=write(s,'p2','letters',{title:'同案再开函',path:'已登记案件',caseId:'case4',type:'案件公函',
+    party:'委托人',recipient:'法院',copies:'1',documentMode:'上传原件',materials:'原件.pdf'})
+  const next=send(s,'p2',again)
+  assert.equal(get(s,again).data.letterStage,'续函')
+  assert.equal(get(s,next).data.currentRole,'admin')
+  approve(s,'p6',next)
+  perform(s,'p6',again,'登记签发')
+  assert.equal(caseMoney(s,'case4').held,50000)
+})
+test('公函正文只添加一次律师称谓，并按去除称谓后的姓名检查重复', async () => {
+  const {confirmLetter,civilLetter,criminalLetter,aidLetter}=await vite.ssrLoadModule('/src/domain/officeLetter.ts')
+  const base={type:'案件公函',documentMode:'模板生成',recipient:'测试法院',letterLawyer:'陈明律师',lawyerPhone:'13800000001',
+    party:'甲某',representedParty:'原告',plaintiff:'甲某',defendingParty:'乙某',cause:'买卖合同纠纷',letterFormat:civilLetter}
+  const civil={...base}
+  confirmLetter(civil,'民事')
+  assert.match(civil.letterBody,/委托本所陈明律师担任其诉讼代理人。$/)
+  assert.equal(civil.letterLawyer,base.letterLawyer)
+  const criminal={...base,letterFormat:criminalLetter,cause:'盗窃',principal:'甲某',suspect:'甲某',
+    secondLawyer:'林青 律师',secondPhone:'13800000002'}
+  confirmLetter(criminal,'刑事')
+  assert.match(criminal.letterBody,/委托本所陈明、林青律师作为其辩护人。$/)
+  const aid={...base,letterFormat:aidLetter,cause:'盗窃',suspect:'甲某'}
+  confirmLetter(aid,'刑事')
+  assert.match(aid.letterBody,/指派本所陈明律师担任其辩护人。$/)
+  assert.throws(()=>confirmLetter({...criminal,secondLawyer:'陈明'},'刑事'),/两位律师不能重复/)
+  assert.throws(()=>confirmLetter({...base,letterLawyer:'律师'},'民事'),/承办律师/)
+})
+test('开函按案件选模板，退回无函号，终审后生成并保留同一刑字号', async () => {
+  const {letterChange,formatsForLetter}=await vite.ssrLoadModule('/src/domain/officeLetter.ts')
+  const s=seed()
+  const base={title:'刑事公函',type:'案件公函',path:'历史案件',oldNo:'历史001',proof:'卷宗',copies:'1',
+    party:'甲某',suspect:'甲某',principal:'甲某',cause:'涉嫌盗窃罪',recipient:'某市公安局',letterLawyer:'乙律师',lawyerPhone:'13800000001',
+    documentMode:'模板生成',letterFormat:'刑事一般格式'}
+  assert.deepEqual(formatsForLetter(base.type,'刑事'),['刑事一般格式','法律帮助固定格式'])
+  assert.deepEqual(formatsForLetter(base.type,'民事'),['民事一般格式'])
+  assert.deepEqual(formatsForLetter('会见函','刑事'),[])
+  const civil=get(s,'case0')
+  const sides=letterChange(s,{...base,caseId:civil.id,representedParty:'被告'},'representedParty')
+  assert.equal(sides.defendingParty,civil.data.client)
+  assert.equal(sides.plaintiff,civil.data.opponent)
+  const bad=write(s,'p1','letters',{...base,secondLawyer:'丙律师'})
+  assert.throws(()=>send(s,'p1',bad),/第二位律师/)
+  const rejected=write(s,'p1','letters',base)
+  perform(s,'p6',send(s,'p1',rejected),'退补',{note:'补充材料'})
+  assert.ok(!get(s,rejected).data.letterNo)
+  const first=write(s,'p1','letters',base)
+  const task=send(s,'p1',first)
+  assert.ok(!get(s,first).data.letterNo)
+  approve(s,'p6',task)
+  const data=get(s,first).data
+  assert.match(data.letterBody,/贵局受理的犯罪嫌疑人甲某涉嫌盗窃罪一案，现其本人委托/)
+  assert.match(data.letterNo,/鄂三立律刑字（\d{4}）第001号/)
+  assert.ok(!data.issuedNo)
+  const aid=write(s,'p1','letters',{...base,letterFormat:'法律帮助固定格式',recipient:'',secondLawyer:'隐藏律师',secondPhone:'123'})
+  approve(s,'p6',send(s,'p1',aid))
+  const approved=get(s,aid).data
+  assert.match(approved.letterNo,/刑字（\d{4}）第002号/)
+  assert.match(approved.letterBody,/被告人甲某.*法律帮助.*乙律师/)
+  assert.ok(!approved.secondPhone && !approved.secondLawyer)
+  perform(s,'p6',first,'登记签发')
+  assert.equal(get(s,first).data.issuedNo,data.letterNo)
 })
 test('风险代理关键词、案件类型和笔录日期容差在受案提交时生效', () => {
   const s = seed()
   const v = {...get(s,'case0').data, title:'新事项', lawyer:'p2', team:'t1', client:'甲', opponent:'乙',
     type:'民事', feeType:'风险代理', ratio:'5', subject:'离婚财产争议', signed:day(), interview:day(),
-    materials:'委托合同.pdf、笔录.pdf、风险告知.pdf'}
+    contractFiles:'委托合同.pdf',otherFiles:'笔录.pdf、风险告知.pdf'}
   const id = write(s,'p2','intake',v)
   assert.throws(()=>send(s,'p2',id), /离婚.*禁止风险代理/)
   write(s,'p2','intake',{...v,type:'刑事',subject:'刑事辩护',defendant:'被告',relationship:'母亲'},id)
@@ -379,11 +717,48 @@ test('temporary first criminal visit, no second visit until criminal case is app
   const next = write(s, 'p1', 'letters', v)
   assert.throws(() => send(s, 'p1', next), /再次会见/)
   write(s, 'p1', 'letters', { ...v, path: '已登记案件', caseId: 'case7' }, next)
+  // A free-text temporary number cannot make another matter exempt. Link the approved exception first.
+  perform(s,'p1',first,'关联正式案件',{caseId:'case7'})
   approve(s, 'p6', send(s, 'p1', next))
+  assert.equal(get(s,next).data.letterStage,'续函')
   perform(s, 'p6', next, '登记签发')
   assert.ok(get(s, next).data.issuedNo)
 })
-test('case closing, archive corrections and actual refund with pending amount reserved', () => {
+test('事项开票、财务认领和二维码回传按实际关联对象处理', () => {
+  const s=seed()
+  const fields={title:'顾问服务开票',buyer:'远舟物流',amount:'100',taxId:'T',installment:'本期'}
+  assert.throws(()=>write(s,'p4','invoices',fields),/关联/)
+  const invoice=write(s,'p4','invoices',{...fields,otherMatter:'adv1'})
+  assert.equal(get(s,invoice).team,'t2')
+  assert.throws(()=>perform(s,'p2','rc2','提出认领'))
+  const receipt=write(s,'p5','receipts',{title:'代付',payer:'第三方付款人',amount:'100',voucher:'R',day:day(),otherMatter:'adv1'})
+  perform(s,'p5',receipt,'核销分摊',{contract:'adv1',fee:'100',deposit:'0'})
+  const posted=JSON.parse(get(s,receipt).data.allocations)[0]
+  assert.equal(get(s,posted.contract).data.adviserId,'adv1')
+  assert.equal(get(s,receipt).data.payer,'第三方付款人')
+  assert.throws(()=>perform(s,'p5','iv1','补传发票二维码',{invoiceQr:'票据.txt~test'}),/图片/)
+  perform(s,'p5','iv1','补传发票二维码',{invoiceQr:'发票.jpg~test'})
+  assert.equal(get(s,'iv1').data.invoiceQr,'发票.jpg~test')
+})
+
+test('系统管理员可导出全所押金汇总，行数据只包含登记表信息', () => {
+  const s=seed()
+  const data=query(s,'p8','finance',{page:'deposits',intent:'export'})
+  assert.ok(data.headers.includes('承办律师') && data.headers.includes('退还情况'))
+  assert.equal(data.rows.length,of(s,'intake').filter(c=>c.data.caseNo).length)
+  const rows=query(s,'p8','finance',{page:'deposits',intent:'list',pageSize:'100'}).rows
+  assert.ok(rows.every(r=>r.kind==='depositSummary' && !r.data.materials && !r.data.client))
+})
+
+test('计算标准参数可版本化，调整后的费率实际影响结果', async () => {
+  const {calculationParameters}=await vite.ssrLoadModule('/src/domain/calculationRule.ts')
+  const {configuredCalculators}=await vite.ssrLoadModule('/src/tools/calculators.ts')
+  assert.throws(()=>calculationParameters('诉讼费','1000 1'))
+  const cfg=configuredCalculators('诉讼费',calculationParameters('诉讼费','100000 2\n* 1'))
+  assert.equal(cfg.court.run({mode:0,amount:20000,half:0})[0].amount,250)
+})
+
+test('归档经行政交接、档案核验及财务实际退款后完结，不能重复退押', () => {
   const s = seed(),
     id = 'case0',
     closed = write(s, 'p2', 'closing', {
@@ -402,22 +777,23 @@ test('case closing, archive corrections and actual refund with pending amount re
     checklist: '委托合同、办结报告',
   })
   const t = send(s, 'p2', ar)
-  assert.throws(() => approve(s, 'p7', t, { check: '委托合同' }), /逐项/)
-  perform(s, 'p7', t, '退补', { note: '核对办结报告' })
+  perform(s, 'p6', t, '退补', { note: '请交接纸质材料' })
   send(s, 'p2', ar)
-  approve(s, 'p7', t, { check: '委托合同、办结报告' })
-  assert.equal(get(s, id).status, '已归档')
-  assert.ok(get(s, ar).data.frozen.includes('办结报告'))
-  const refund = write(s, 'p2', 'deposits', { caseId: id, amount: '500', account: '尾号1021' })
-  const rt = send(s, 'p2', refund)
-  assert.equal(caseMoney(s, id).available, 0)
-  const duplicate = write(s, 'p2', 'deposits', { caseId: id, amount: '500', account: '尾号1021' })
-  assert.throws(() => send(s, 'p2', duplicate), /可退余额/)
-  approve(s, 'p5', rt)
-  perform(s, 'p5', refund, '付款失败', { voucher: '账号待核' })
-  assert.equal(caseMoney(s, id).balance, 50000)
-  perform(s, 'p5', refund, '登记付款', { voucher: 'P-QA' })
-  assert.equal(caseMoney(s, id).balance, 0)
+  approve(s, 'p6', t, { paperReceived: '已接收' })
+  assert.equal(get(s,ar).status,'待档案核验')
+  assert.throws(()=>perform(s,'p7',ar,'确认档案与领导签字',{signer:'签字人',check:'委托合同'}),/逐项/)
+  perform(s,'p7',ar,'确认档案与领导签字',{signer:'签字人',check:'委托合同、办结报告'})
+  assert.equal(get(s,id).status,'待归档')
+  assert.equal(get(s,ar).status,'待财务完结')
+  assert.ok(get(s,ar).data.frozen.includes('办结报告'))
+  assert.throws(()=>perform(s,'p5',ar,'财务完结归档',{}),/退款凭证/)
+  assert.throws(()=>perform(s,'p2',ar,'财务完结归档',{voucher:'X'}))
+  perform(s,'p5',ar,'财务完结归档',{voucher:'P-QA'})
+  assert.equal(get(s,id).status,'已归档')
+  assert.equal(caseMoney(s,id).balance,0)
+  assert.equal(of(s,'deposits').filter(r=>r.data.archiveId===ar).length,1)
+  assert.throws(()=>perform(s,'p5',ar,'财务完结归档',{voucher:'P-QA'}))
+  assert.throws(()=>write(s,'p2','deposits',{caseId:id,amount:'500'}),/归档流程/)
 })
 test('read receipts do not complete tasks, repeat calendar conflicts and historical import posts once', () => {
   const s = seed()

@@ -1,6 +1,7 @@
 using LexDesk.Contracts.Business;
 using Npgsql;
 using NpgsqlTypes;
+using System.Text.Json;
 
 namespace LexDesk.Repositories.Business;
 
@@ -25,7 +26,7 @@ internal sealed class LedgerImportRepository(NpgsqlDataSource source, IFileObjec
         batch.Parameters.AddWithValue("contents", key);
         var created = (DateTime)(await batch.ExecuteScalarAsync(ct))!;
         await using var writer = await db.BeginBinaryImportAsync("""
-            COPY oa_import_batch_row(firm_id,batch_id,row_no,entry_type,original_no,title,amount_text,case_reference,case_id,note,error,expected_text)
+            COPY oa_import_batch_row(firm_id,batch_id,row_no,entry_type,original_no,title,amount_text,case_reference,case_id,note,error,expected_text,case_fields)
             FROM STDIN (FORMAT BINARY)
             """, ct);
         foreach (var row in rows)
@@ -39,6 +40,8 @@ internal sealed class LedgerImportRepository(NpgsqlDataSource source, IFileObjec
                 if (cell is null) await writer.WriteNullAsync(ct);
                 else await writer.WriteAsync(cell, NpgsqlDbType.Text, ct);
             }
+            if (row.CaseFields is null) await writer.WriteNullAsync(ct);
+            else await writer.WriteAsync(JsonSerializer.Serialize(row.CaseFields), NpgsqlDbType.Jsonb, ct);
         }
         await writer.CompleteAsync(ct);
         await writer.DisposeAsync();
@@ -80,7 +83,7 @@ internal sealed class LedgerImportRepository(NpgsqlDataSource source, IFileObjec
     {
         await using var cmd = source.CreateCommand("""
             SELECT b.file_name,b.created_at,b.committed_at,r.row_no,r.entry_type,r.original_no,r.title,r.amount_text,
-                   r.case_reference,r.case_id,r.note,r.error,r.expected_text,r.record_id
+                   r.case_reference,r.case_id,r.note,r.error,r.expected_text,r.record_id,r.case_fields
             FROM oa_import_batch b JOIN oa_import_batch_row r ON (r.firm_id,r.batch_id)=(b.firm_id,b.id)
             WHERE b.firm_id=@firm AND b.actor_id=@actor AND b.id=@id ORDER BY r.row_no
             """);
@@ -95,7 +98,8 @@ internal sealed class LedgerImportRepository(NpgsqlDataSource source, IFileObjec
             result ??= new(id, reader.GetString(0), reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), rows);
             rows.Add(new(reader.GetInt32(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
                 reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9), reader.GetString(10), reader.GetString(11),
-                reader.GetString(12), reader.IsDBNull(13) ? null : reader.GetString(13)));
+                reader.GetString(12), reader.IsDBNull(13) ? null : reader.GetString(13),
+                reader.IsDBNull(14) ? null : JsonSerializer.Deserialize<Dictionary<string,string>>(reader.GetString(14))));
         }
         return result;
     }

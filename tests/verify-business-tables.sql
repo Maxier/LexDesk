@@ -10,8 +10,10 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM oa_case WHERE "caseNo"='H-20')
      OR (SELECT count(*) FROM oa_import_batch_row WHERE record_id IS NOT NULL) <> 505
      OR (SELECT count(*) FROM oa_import_batch WHERE committed_at IS NOT NULL) <> 2
-     OR (SELECT count(DISTINCT c.business) FROM wf_approval_current c JOIN act_hi_procinst h ON h.proc_inst_id_=c.instance_id
-         WHERE c.state='已通过' AND h.end_time_ IS NOT NULL) <> 9
+     OR EXISTS (SELECT unnest(ARRAY['受案','开函','用章','开票','归档','报销','借阅','日常申请'])
+         EXCEPT SELECT c.business FROM wf_approval_current c JOIN act_hi_procinst h ON h.proc_inst_id_=c.instance_id
+         WHERE c.state='已通过' AND h.end_time_ IS NOT NULL)
+     OR NOT EXISTS (SELECT FROM oa_deposit_refund WHERE extra_fields->>'depositType'='公函押金' AND status='已退款' AND amount=500)
      OR NOT EXISTS (SELECT FROM oa_approval_task WHERE status='已通过')
      OR NOT EXISTS (SELECT FROM wf_intake_current c JOIN act_hi_procinst h ON h.proc_inst_id_=c.instance_id
         WHERE c.state='已通过' AND h.end_time_ IS NOT NULL AND c.version=1 AND cardinality(c.pending_people)=0)

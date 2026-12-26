@@ -89,7 +89,7 @@ export default function ProjectWorkspace(){
   }
   const projectCols:TableColumnsType<Row>=[
     {title:'项目名称',render:(_,r)=><button className="project-link" onClick={()=>openProject(r.id)}>{r.title}<small>{r.id}</small></button>},
-    field('客户','client'),field('项目类型','type'),field('负责人','lead',true),{title:'主办团队',render:(_,r)=>label(s,r.team)},field('计划截止','due'),stateCol,{title:'操作',render:(_,r)=>deleteAction(r,r)}]
+    field('客户','client'),field('项目类型','type'),field('负责人','lead',true),{title:'主办团队',render:(_,r)=>label(s,r.team)},field('计划截止','due'),stateCol,{title:'操作',render:(_,r)=>deleteAction(r,r) || '—'}]
   const visible=projects.filter(r=>(!type || type===r.data.type) && (!status || status===r.status) &&
     (range==='全部项目' || (range==='我参与的'?projectMembers(r).includes(p.id):list(p.data.teams).includes(r.team))) &&
     [r.title,r.id,r.data.client,label(s,r.data.lead)].join(' ').toLowerCase().includes(word.toLowerCase()))
@@ -137,7 +137,7 @@ export default function ProjectWorkspace(){
       <Button type="link" onClick={()=>open(r)}>{r.title}</Button>
       {mayRemove(s,p,r) && <Button type="link" danger size="small" onClick={()=>act(r,'删除')}>删除</Button>}
     </Space>) : '—'
-    const metrics=[['当前阶段',current?.title || pr.status],['任务完成',tasks.filter(r=>r.status==='已完成').length+' / '+tasks.filter(r=>r.status!=='已取消').length],['已登记工时',times.reduce((n,r)=>n+Number(r.data.hours),0).toFixed(2)+' h'],['计划截止',pr.data.due]]
+    const metrics=[['当前阶段',current?.title || pr.status],['任务完成',tasks.filter(r=>r.status==='已完成').length+' / '+tasks.filter(r=>r.status!=='已取消').length],['已登记工时',times.reduce((n,r)=>n+Number(r.data.hours),0).toFixed(2)+' h'],['计划截止',pr.data.due || '待定']]
     const tabs=[
       {label:'概览',key:'概览',children:<><Descriptions bordered size="small" column={{xs:1,sm:2}} items={[
         {key:'client',label:'客户',children:pr.data.client},{key:'type',label:'项目类型',children:pr.data.type},{key:'team',label:'主办团队',children:label(s,pr.team)},
@@ -167,7 +167,7 @@ export default function ProjectWorkspace(){
           {manager && pr.status==='已结项' && button('项目归档',pr)}{pr.caseId && menus.has('archives') && <Button onClick={()=>go('archives')}>案件归档验收</Button>}</Space></>},
     ]
     const controls = (<Space wrap>{manager && pr.status==='待立项' && !pending && button('编辑立项资料',pr)}{manager && pr.status!=='已归档' && <Button onClick={()=>run('维护成员',pr)}>维护成员</Button>}
-      {manager && pr.status==='待立项' && (!pending?<Button type="primary" onClick={()=>run('提交立项',pr)}>提交立项</Button>:req?.status==='已通过' && <Button type="primary" onClick={()=>run('确认立项',pr)}>确认立项</Button>)}
+      {manager && pr.status==='待立项' && (!pending?(live && !s.flowRoutes?.some(r=>r.business==='项目审批' && (!r.team || r.team===pr.team)) ? <span>待立项草稿 · 本团队发布项目审批流程后可提交</span> : <Button type="primary" onClick={()=>run('提交立项',pr)}>提交立项</Button>):req?.status==='已通过' && <Button type="primary" onClick={()=>run('确认立项',pr)}>确认立项</Button>)}
       {req && approvalState(pr)}</Space>)
     const availableTabs = menus.has('projects') ? tabs : tabs.filter(t=>t.key==='概览' || (t.key==='阶段与任务' && menus.has('projectTasks')) || (t.key==='工时与收支' && menus.has('projectStats')))
     return <RecordDrawer title="项目详情" open onClose={()=>go(page)} footer={(manager && pr.status!=='已归档' || req) ? controls : undefined}>

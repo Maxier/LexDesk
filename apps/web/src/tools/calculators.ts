@@ -71,7 +71,12 @@ const medicalMonths = [22, 18, 12, 10, 8, 6]
 const employmentMonths = [34, 28, 20, 16, 12, 8]
 const separation = (v: Values) => (v.grade ?? 0) >= 5 && v.separation === 1
 
-export const calculators: Record<string, Calculator> = {
+export function configuredCalculators(kind='', parameters:number[][]=[]): Record<string, Calculator> {
+  const bands=(name:string,fallback:Band[])=>kind===name && parameters.length?parameters as Band[]:fallback
+  const injury=kind==='工伤赔偿' && parameters.length?parameters:[disabilityMonths,medicalMonths,employmentMonths]
+  const yearly=new Map<number,number>([[2025,46987],[2026,49164]])
+  if (kind==='交通赔偿') for (const [year,base] of parameters) yearly.set(year,base)
+  return {
   lawyer: {
     name: '律师费',
     scope: '按本所适用的收费标准和委托约定测算常规服务报价。',
@@ -156,7 +161,7 @@ export const calculators: Record<string, Calculator> = {
             '分段累计，最高 5,000 元',
           ),
         ]
-      const full = v.mode === 2 ? 10 : progressive(v.amount!, 10000, 50, courtBands)
+      const full = v.mode === 2 ? 10 : progressive(v.amount!, 10000, 50, bands('诉讼费',courtBands))
       return [
         line('案件受理费', full / (v.half ? 2 : 1), v.half ? '全额 ' + full + ' 元 × 50%' : '全额计收'),
       ]
@@ -201,7 +206,7 @@ export const calculators: Record<string, Calculator> = {
     run: (v) => {
       if (v.mode === 1) return [line('劳动争议仲裁费', 0, '依法免费')]
       const base = v.procedure === 1 ? Math.max(1000000, v.amount!) : v.amount!
-      const fee = progressive(base, 1000, 70, arbitrationBands)
+      const fee = progressive(base, 1000, 70, bands('仲裁费',arbitrationBands))
       const handling = base < 200000 ? 500 : base < 500000 ? 1000 : Math.min(50000, round(fee * 0.1))
       return [
         line('案件受理费', fee, '计费标的 ' + base.toLocaleString('zh-CN') + ' 元'),
@@ -265,7 +270,7 @@ export const calculators: Record<string, Calculator> = {
       const grade = v.grade!,
         base = v.base!,
         wage = Math.min(3 * base, Math.max(v.wage!, 0.6 * base))
-      const months = disabilityMonths[grade - 1]
+      const months = injury[0][grade - 1]
       const rows = [
         line('一次性伤残补助金', wage * months, wage.toFixed(2) + ' 元 × ' + months + ' 个月'),
       ]
@@ -274,13 +279,13 @@ export const calculators: Record<string, Calculator> = {
         rows.push(
           line(
             '一次性工伤医疗补助金',
-            exitBase * medicalMonths[grade - 5],
-            exitBase + ' 元 × ' + medicalMonths[grade - 5] + ' 个月',
+            exitBase * injury[1][grade - 5],
+            exitBase + ' 元 × ' + injury[1][grade - 5] + ' 个月',
           ),
           line(
             '一次性伤残就业补助金',
-            (exitBase * employmentMonths[grade - 5] * v.factor!) / 100,
-            exitBase + ' 元 × ' + employmentMonths[grade - 5] + ' 个月 × ' + v.factor + '%',
+            (exitBase * injury[2][grade - 5] * v.factor!) / 100,
+            exitBase + ' 元 × ' + injury[2][grade - 5] + ' 个月 × ' + v.factor + '%',
           ),
         )
       }
@@ -312,11 +317,8 @@ export const calculators: Record<string, Calculator> = {
         ...choice(
           'year',
           '适用标准年度',
-          [
-            [2026, '2026 年（2025 年统计数据）'],
-            [2025, '2025 年（2024 年统计数据）'],
-          ],
-          2026,
+          [...yearly.keys()].sort((a,b)=>b-a).map(year=>[year,year+' 年（'+(year-1)+' 年统计数据）']),
+          Math.max(...yearly.keys()),
         ),
         show: (v) => v.mode !== 0,
       },
@@ -330,7 +332,7 @@ export const calculators: Record<string, Calculator> = {
     run: (v) => {
       const rows: Line[] = []
       if (v.mode !== 0) {
-        const base = v.year === 2025 ? 46987 : 49164
+        const base = yearly.get(v.year!)!
         const years = Math.min(20, Math.max(5, 80 - v.age!))
         const pct = v.mode === 1 ? v.factor! : 100
         rows.push(
@@ -378,4 +380,6 @@ export const calculators: Record<string, Calculator> = {
       ),
     ],
   },
+  }
 }
+export const calculators=configuredCalculators()

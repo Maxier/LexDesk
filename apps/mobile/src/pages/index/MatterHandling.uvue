@@ -1,0 +1,110 @@
+<script setup lang="ts">
+import {computed,ref,getCurrentInstance} from 'vue'
+import {type Store,type Row,type Data} from '../../../../web/src/domain/catalog'
+import {allowed,canOperate,archiveRequired,caseMoney} from '../../../../web/src/domain/model'
+import {buttons} from '../../../../web/src/domain/operations'
+import type {Command} from '../../../../web/src/domain/workspace'
+import {signingImage,signingSeals,signDocument,type SigningSeal} from '../../platform/api'
+const props=defineProps<{page:string;fund:string;row:Row;s:Store;person:Row;busy:boolean;write:(module:string,command:Command)=>Promise<boolean>}>()
+const actions=computed(()=>{
+  const {s,person,row,page,fund}=props
+  if(page==='deposits')return row.status!=='已归档' && canOperate(s,person,'finance') && allowed(s,person,page,'编辑') ?
+    fund==='归档保证金'?['收取归档保证金']:row.data.depositState==='免交'?[]:['登记收押','登记减免']:[]
+  return buttons(s,person,row,page).filter(v=>['归还','登记开票','登记付款','付款失败','登记签发','确认收到纸质材料','确认档案与领导签字','财务完结归档'].includes(v))
+})
+const action=ref(''),failed=ref(''),amount=ref(''),voucher=ref(''),signer=ref(''),pending=ref(false)
+const checks=ref<string[]>([])
+const required=computed(()=>archiveRequired(props.s,props.row.caseId,props.row))
+const balances=computed(()=>['公函押金','归档保证金'].map(f=>f+' ¥'+(caseMoney(props.s,props.row.caseId,'','9999',f).available/100).toFixed(2)).join('　'))
+function tick(k:string){checks.value=checks.value.includes(k)?checks.value.filter(x=>x!==k):[...checks.value,k]}
+const owner=getCurrentInstance()?.proxy
+const digital=computed(()=>action.value==='登记签发'&&props.row.data.sealMode==='图片盖章')
+const entries=ref<SigningSeal[]>([]),seal=ref<SigningSeal>()
+const paper=ref(''),ink=ref(''),pageNo=ref(1),pages=ref(1),ratio=ref(0),inkRatio=ref(0)
+const x=ref(.68),y=ref(.68),width=ref(18),placed=ref(false)
+const position=computed(()=>{
+  const w=width.value/100,h=w*ratio.value*inkRatio.value
+  return {page:pageNo.value,width:w,left:Math.max(0,Math.min(1-w,x.value-w/2)),top:Math.max(0,Math.min(1-h,y.value-h/2)),height:h}
+})
+function place(e:any){
+  if(pending.value||!inkRatio.value||!ratio.value)return
+  const point=e.changedTouches?.[0]||e
+  uni.createSelectorQuery().in(owner).select('.sign-page').boundingClientRect((r:any)=>{
+    if(r?.width&&r.height){
+      x.value=((point.clientX??e.detail.x)-r.left)/r.width
+      y.value=((point.clientY??e.detail.y)-r.top)/r.height
+      placed.value=true
+    }
+  }).exec()
+}
+async function preview(n:number,entry?:SigningSeal){
+  pending.value=true;placed.value=false;failed.value='';ratio.value=0;inkRatio.value=0;paper.value='';ink.value=''
+  try{
+    if(!entries.value.length)entries.value=(await signingSeals(props.row.id)).filter(s=>s.enabled)
+    if(!entries.value.length)throw Error('暂无可用印章，请联系印章管理员')
+    seal.value=entry||(entries.value.length===1?entries.value[0]:undefined)
+    const sheet=await signingImage(props.row.id,n)
+    paper.value=sheet.url;pages.value=sheet.pages;pageNo.value=n
+    if(seal.value)ink.value=(await signingImage(props.row.id,n,seal.value)).url
+  }catch(e){failed.value=(e as Error).message}finally{pending.value=false}
+}
+function choose(a:string){
+  action.value=a;failed.value='';amount.value='';voucher.value='';signer.value='';checks.value=[]
+  if(digital.value)void preview(1)
+}
+async function confirm(){
+  if(props.busy||pending.value||!actions.value.includes(action.value))return
+  const {row,page}=props
+  const values:Data={voucher:voucher.value.trim(),amount:amount.value,signer:signer.value.trim(),check:checks.value.join('、')}
+  pending.value=true;failed.value=''
+  try{
+    if(digital.value){
+      const pos=position.value
+      if(!seal.value||!placed.value||!ink.value||!ratio.value||!inkRatio.value||pos.height>1)throw Error('请确认印章，并点选页面上的盖章位置')
+      const result=await signDocument(row.id,seal.value,{page:pos.page,width:pos.width,left:pos.left,top:pos.top})
+      values.stampedFile=result.key;values.stampSource=row.data.materials
+    }
+    if(await props.write(['deposits','expenses','invoices'].includes(page)?'finance':['archives','loans'].includes(page)?'archives':'letters',{type:'action',id:row.id,action:action.value,values}))choose('')
+  }catch(e){failed.value=(e as Error).message}finally{pending.value=false}
+}
+</script>
+<template>
+  <view v-if="actions.length" class="section">
+    <view v-if="!action" class="button-row">
+      <button v-for="a in actions" :key="a" class="primary" :disabled="busy" @tap="choose(a)">{{ a }}</button>
+    </view>
+    <view v-else class="kv-panel">
+      <text class="section-title">{{ action }}</text>
+      <text v-if="action==='归还'" class="body-copy">{{ row.data.type==='电子阅卷'?'归还后将结束本次阅卷权限。':'请核实纸卷已交回档案室。' }}</text>
+      <input v-if="page==='invoices'||page==='expenses'" class="input" v-model="voucher" :placeholder="action==='登记开票'?'实际发票号':action==='付款失败'?'失败原因':'实际付款凭证号'"/>
+      <view v-if="page==='deposits'">
+        <input v-model="amount" class="input" type="digit" placeholder="金额（元）"/>
+        <input v-model="voucher" class="input" :placeholder="action==='登记减免'?'减免批件及依据':'收款凭证号'"/>
+      </view>
+      <view v-if="action==='确认档案与领导签字'">
+        <text class="meta">逐项核对纸质材料后勾选</text>
+        <button v-for="k in required" :key="k" :class="checks.includes(k)?'chip selected':'chip'" @tap="tick(k)">{{k}}</button>
+        <input class="input" v-model="signer" placeholder="签字领导姓名"/>
+      </view>
+      <view v-if="action==='财务完结归档'"><text class="body-copy">待退 {{balances}}</text>
+        <input class="input" v-model="voucher" placeholder="实际退款凭证号（有退款时必填）"/></view>
+      <text v-if="action==='确认收到纸质材料'" class="body-copy">请先接收线下移交的纸质卷宗，核对无误后确认。</text>
+      <text v-if="action==='登记签发'&&!digital" class="body-copy">请确认已完成线下用印，再登记签发。</text>
+      <view v-if="digital">
+        <picker :range="entries.map(e=>e.name)" :disabled="pending" @change="preview(pageNo,entries[Number($event.detail.value)])">
+          <view class="input">{{seal?.name||'请选择印章'}}</view></picker>
+        <view class="button-row"><button class="secondary" :disabled="pending||pageNo<=1" @tap="preview(pageNo-1,seal)">上一页</button>
+          <text>{{pageNo}} / {{pages}}</text><button class="secondary" :disabled="pending||pageNo>=pages" @tap="preview(pageNo+1,seal)">下一页</button></view>
+        <text class="meta">点选文书上的盖章位置，滑动调整印章大小</text>
+        <view class="sign-page" style="position:relative" @tap="place">
+          <image v-if="paper" :src="paper" style="display:block;width:100%" mode="widthFix" @load="ratio=$event.detail.width/$event.detail.height"/>
+          <image v-if="ink" :src="ink" mode="widthFix" :style="{position:'absolute',width:width+'%',left:position.left*100+'%',top:position.top*100+'%'}" @load="inkRatio=$event.detail.height/$event.detail.width"/>
+        </view>
+        <slider :min="10" :max="30" :value="width" @change="width=Number($event.detail.value)"/>
+      </view>
+      <text v-if="failed" class="error">{{failed}}</text>
+      <view class="button-row"><button class="secondary" :disabled="pending||busy" @tap="choose('')">取消</button>
+        <button class="primary" :disabled="pending||busy||(digital&&!placed)" :loading="pending" @tap="confirm">{{digital?'确认盖章并签发':action.startsWith('确认')?action:'确认'+action}}</button></view>
+    </view>
+  </view>
+</template>

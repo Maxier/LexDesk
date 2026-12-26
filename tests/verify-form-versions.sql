@@ -12,9 +12,13 @@ BEGIN
   ) THEN RAISE EXCEPTION 'Missing published form, immutable workflow binding or persisted approval evidence'; END IF;
   IF NOT EXISTS (SELECT FROM oa_form_submission WHERE kind='applications' AND title='设备更新申请'
       AND form_version=1 AND answers->>'reason'='更换两台设备')
-    OR NOT EXISTS (SELECT FROM oa_form_submission WHERE kind='office' AND title='带表单的外勤'
-      AND form_version=2 AND answers->>'reason'='前往档案馆')
   THEN RAISE EXCEPTION 'Missing submitted form values or version'; END IF;
+  IF NOT EXISTS (SELECT FROM oa_office_request o
+      JOIN wf_intake_instance i ON i.firm_id=o.firm_id AND i.source_id=o.id
+      JOIN wf_release r ON r.firm_id=i.firm_id AND r.id=i.release_id
+      WHERE o.title='系统内置外勤' AND r.business='日常申请' AND r.form_id IS NULL
+      AND NOT (o.extra_fields ? 'applicationForm'))
+  THEN RAISE EXCEPTION 'Missing office workflow with its system form'; END IF;
   IF NOT EXISTS (SELECT FROM wf_approval_history h JOIN wf_approval_history done
       ON done.instance_id=h.instance_id AND done.engine_task=h.engine_task
       WHERE h.action='改派' AND h.note LIKE '%替班律师%原经办人调岗%' AND done.action='通过' AND done.actor_name='替班律师')

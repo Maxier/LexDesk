@@ -1,3 +1,5 @@
+import { editBase, editChanges } from '../domain/editBase'
+import { formatsForLetter, letterChange, letterFieldShown, requiredLetterField } from '../domain/officeLetter'
 import { FileOutlined, InboxOutlined } from '@ant-design/icons'
 import { DrawerForm } from '@ant-design/pro-components'
 import {
@@ -30,17 +32,25 @@ import {
 import { FormFields } from '../config/FormFields'
 import { designedFormWidth } from '../config/DesignedFormDrawer'
 import { businessForm, type Submission } from '../domain/applicationForm'
+import { clearHiddenIntakeFields, intakeFieldRequired, intakeFieldShown, personalIntakeLabel } from '../domain/intakeForm'
 import { processNames } from './catalog'
+import { dictionaryOptions, formField } from '../domain/dictionaries'
 import { editorRows, editorSections } from './editorLayout'
 import { RecordHeader } from './RecordHeader'
 import { RecordDrawer, RecordSections, type RecordSection } from './RecordLayout'
 import RolePagePermissions from './RolePagePermissions'
+import RoleMemberPicker from '../config/RoleMemberPicker'
 import { useDemo } from './context'
-import { archiveCategories, archiveRequired, partyLinks, access, canSee, label, of, rule, save, submit } from './model'
+import { archiveCategories, archiveRequired, partyLinks, access, assignableTeams, canSee, label, of, recordNumber, rule, save, submit } from './model'
 import { leaveDetails, leaveFieldShown } from '../domain/leave'
+import { calculatorNames, parameterHelp } from '../domain/calculationRule'
 import { day } from './seed'
 import { downloadFile, uploadFile } from './live'
+import { OpinionField } from './OpinionPlacement'
+import { opinionFile, readPosition } from '../domain/opinion'
+import {activeAdviser} from '../domain/matterFlow'
 const names: Record<string, string> = {
+  adviser:'advisers',
   people: 'people',
   peopleMulti: 'people',
   role: 'roles',
@@ -86,12 +96,16 @@ async function keepFile(key: string, file: File) {
     t.onabort = () => reject(t.error)
   })
 }
-export function UploadField({ value = [], onChange }: { value?: string[]; onChange?: (v: string[]) => void }) {
+export function UploadField({ value = [], onChange, opinion }: { value?: string[]; onChange?: (v: string[]) => void; opinion?:boolean }) {
   const { live } = useDemo()
   const { message } = App.useApp()
   const [queue, setQueue] = useState<{ file: File; error: boolean }[]>([])
   const [busy, setBusy] = useState(false)
   async function add(files: File[]) {
+    if (opinion && (value.length || files.length!==1 || !opinionFile.test(files[0].name) || files[0].size>128*1024*1024)) {
+      void message.warning('请选择一份 128 MB 以内的 PDF、DOC 或 DOCX 原件')
+      return
+    }
     setBusy(true)
     const result = [...value],
       failed: File[] = []
@@ -118,8 +132,9 @@ export function UploadField({ value = [], onChange }: { value?: string[]; onChan
   return (
     <>
       <Upload.Dragger
-        disabled={busy}
-        multiple
+        disabled={busy || !!(opinion && value.length)}
+        multiple={!opinion}
+        accept={opinion ? '.pdf,.doc,.docx' : undefined}
         showUploadList={false}
         beforeUpload={(file, files) => {
           if (file === files[0]) void add(files)
@@ -127,7 +142,7 @@ export function UploadField({ value = [], onChange }: { value?: string[]; onChan
         }}
       >
         <InboxOutlined style={{ fontSize: 26, color: '#1677ff' }} />
-        <div>{busy ? '正在保存附件…' : '点击或拖入文件，支持多选'}</div>
+        <div>{busy ? '正在保存附件…' : opinion ? '上传一份 PDF 或 Word 原件，最大 128 MB' : '点击或拖入文件，支持多选'}</div>
       </Upload.Dragger>
       <Space wrap>
         {value.map((v) => (
@@ -141,7 +156,7 @@ export function UploadField({ value = [], onChange }: { value?: string[]; onChan
           重试 {queue.length} 个失败文件
         </Button>
       )}
-      {!live && (
+      {!live && !opinion && (
         <Button
           type="link"
           size="small"
@@ -235,6 +250,9 @@ export function Attachment({ id, title, loan }: { id: string; title: string; loa
   )
 }
 export function optionsFor(s: Store, p: Row, f: Field) {
+  if (f.key === 'team' && f.type === 'teams')
+    return (f.options ? of(s,'departments').filter(t=>f.options!.includes(t.id)) : assignableTeams(s, p)).map(team => ({ value: team.id, label: team.title }))
+  if (f.type === 'otherMatter') return s.rows.filter(r=>['projects','advisers'].includes(r.kind) && r.status!=='已删除' && canSee(s,p,r) && access(s,p).menus.has(r.kind)).map(r=>({value:r.id,label:[r.kind==='projects'?'项目':'顾问合同',r.title,r.id].join(' · ')}))
   if (f.type === 'actions') return actions.map((value) => ({ value, label: value }))
   if (f.options) return f.options.map((value) => ({ value, label: value }))
   const kind = names[f.type || '']
@@ -244,11 +262,12 @@ export function optionsFor(s: Store, p: Row, f: Field) {
       (r) =>
         !['已删除', '停用'].includes(r.status) &&
         canSee(s, p, r) &&
+        (f.type !== 'adviser' || (activeAdviser(r)&&access(s,p).menus.has('advisers'))) &&
         (f.type !== 'case' || !!r.data.caseNo) &&
         (f.type !== 'dept' || r.data.type === '部门') &&
         (!f.type?.startsWith('teams') || r.data.type === '办案团队'),
     )
-    .map((r) => ({ value: f.type==='party' ? '@client:'+r.id : r.id, label: kind==='clients' ? [r.title,r.id,r.data.identity].filter(Boolean).join(' · ') : r.title }))
+    .map((r) => ({ value: f.type==='party' ? '@client:'+r.id : r.id, label: f.type==='case' || f.type==='contract' ? [r.title,r.data.caseNo || r.id,label(s,r.data.lawyer || r.owner)].join(' · ') : kind==='advisers' ? [label(s,r.data.client),r.title].filter(Boolean).join(' · ') : kind==='clients' ? [r.title,r.id,r.data.identity].filter(Boolean).join(' · ') : r.title }))
 }
 const multi = (f: Field) =>
   f.type?.endsWith('Multi') || ['menus', 'actions', 'tags', 'party', 'upload'].includes(f.type || '')
@@ -315,16 +334,25 @@ function StageFields({ value = '[]', onChange }: { value?: string; onChange?: (v
     </Space>
   )
 }
-export function FieldInput({ f }: { f: Field }) {
+export function FieldInput({ f, opinion, intake }: { f: Field; opinion?:boolean; intake?:boolean }) {
   const { s, p } = useDemo()
   let control
-  if (f.type === 'stages') control = <StageFields />
+  if (f.key === 'team') {
+    const options = optionsFor(s, p, f)
+    if (!options.length) return <Form.Item label={f.label} extra={f.tip}>
+      <span>{personalIntakeLabel}</span>
+    </Form.Item>
+    control = <Select showSearch optionFilterProp="label"
+      options={[{ value: '', label: personalIntakeLabel }, ...options]} />
+  }
+  else if (f.type === 'stages') control = <StageFields />
   else if (f.type === 'archiveMulti') control = <Select mode="multiple" allowClear placeholder="整卷借阅，或选择指定材料" options={f.options?.map(id=>({value:id,label:label(s,id)}))}/>
   else if (f.type === 'categoryName') control = <AutoComplete allowClear options={optionsFor(s,p,f)}
     filterOption={(input,option)=>String(option?.label || '').includes(input)} placeholder="选择目录分类或输入其他分类"/>
-  else if (f.type === 'upload') control = <UploadField />
+  else if (f.type === 'upload') control = <UploadField opinion={opinion}/>
+  else if (f.type === 'opinionPosition') control = <OpinionField/>
   else if (f.type === 'actions') control = <Checkbox.Group options={actions} />
-  else if (f.type === 'tags' || f.options || names[f.type || ''])
+  else if (f.type === 'tags' || f.type==='otherMatter' || f.options || names[f.type || ''])
     control = (
       <Select
         allowClear
@@ -347,7 +375,9 @@ export function FieldInput({ f }: { f: Field }) {
     <Form.Item
       name={f.key}
       label={f.label}
-      rules={f.required ? [{ required: true, message: '请填写' + f.label }] : []}
+      rules={f.required ? [intake && f.key === 'contractFiles'
+        ? { type:'array', required:true, min:1, message:'请上传合同附件' }
+        : { required: true, message: '请填写' + f.label }] : []}
       extra={f.tip}
     >
       {control}
@@ -368,13 +398,18 @@ export interface EditorState {
   defaults?: Data
 }
 export function Editor({ state, open, afterOpenChange, close }: { state: EditorState; close: () => void } & OverlayMotion) {
-  const { s, p, live, commit } = useDemo(),
+  const { s, p, live, firmName, commit } = useDemo(),
     [form] = Form.useForm(),
     [error, setError] = useState('')
   const { kind, row } = state,
     fields = live && kind === 'flows' ? specs.flows.fields.map(f => f.key === 'process'
-      ? { ...f, options: f.options?.filter(type => type !== '受案') } : f) : specs[kind].fields,
+      ? { ...f, options: f.options?.filter(type => type !== '受案') } : f) : specs[kind].fields.map(f => formField(s,kind,f,row)),
     intake = kind === 'intake'
+  const [original] = useState(()=>row ? editBase(row) : undefined)
+  const teamIds = new Set(fields.some(f => f.key === 'team') ? assignableTeams(s, p,kind).map(t => t.id) : [])
+  const defaultTeam = ''
+  const previousTeam = row ? row.team : state.defaults?.team
+  const unavailableTeam = !!previousTeam && !teamIds.has(previousTeam)
   const initial: Record<string, unknown> = {}
   for (const f of fields) {
     const existing: Data = row
@@ -385,7 +420,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
       v =
         (
           {
-            team: list(p.data.teams)[0],
+            team: defaultTeam,
             lawyer: p.id,
             person: p.id,
             handover: p.id,
@@ -402,6 +437,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
             version: '1',
           } as Data
         )[f.key] || (f.type === 'date' ? day() : f.options?.[0] || '')
+    if (f.key === 'team' && unavailableTeam) v = row ? '' : defaultTeam || ''
     if (row && kind === 'office' && row.data.type === '请假' && !v) v = ({leaveEnd:row.data.day,leaveMode:'整天'} as Data)[f.key]
     if (row && f.type==='party') v=join(partyLinks(row,f.key as 'client'|'opponent').map(link=>link.id ? '@client:'+link.id : link.name))
     initial[f.key] = multi(f)
@@ -410,10 +446,19 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
         ? v
           ? Number(v)
           : undefined
-        : v || undefined
+        : f.key === 'team' ? v || '' : v || undefined
+  }
+  if (kind==='letters') {
+    initial.documentMode ||= '模板生成'
+    if (!row && !state.defaults?.letterFormat) {
+      initial.representedParty=undefined
+      initial.letterFormat=undefined
+      if (initial.caseId) Object.assign(initial,letterChange(s,initial as Data,'caseId'))
+    } else if (!initial.letterFormat) Object.assign(initial,letterChange(s,initial as Data,'type'))
+    if (!row && initial.documentMode==='模板生成') initial.materials=[]
   }
   const [leaveMode,setLeaveMode] = useState(String(initial.leaveMode || '整天'))
-  const [formTeam,setFormTeam] = useState(String(initial.team || row?.team || list(p.data.teams)[0] || ''))
+  const [formTeam,setFormTeam] = useState(String('team' in initial ? initial.team || '' : row?.team || ''))
   const [businessType,setBusinessType] = useState(initial.type)
   const [caseId,setCaseId] = useState(String(initial.caseId || ''))
   const definition = live && !(kind === 'office' && businessType === '工作日志') ? businessForm(s,kind,formTeam,row) : undefined
@@ -425,14 +470,25 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     <h3>{definition.formName} · V{definition.formVersion}</h3>
     <FormFields designer={definition.designer} group={answerKey} fields={definition.fields} layout={definition.layout}/></section>
   function track(changes:Partial<Data>) {
-    if ('team' in changes || ('caseId' in changes && !fields.some(f=>f.key==='team')))
-      setFormTeam(changes.team || s.rows.find(r=>r.id===changes.caseId)?.team || row?.team || list(p.data.teams)[0] || '')
+    if (kind==='opinions' && 'materials' in changes) form.setFieldValue('placement','')
+    if ('team' in changes) setFormTeam(changes.team || '')
+    else if ('caseId' in changes && !fields.some(f=>f.key==='team'))
+      setFormTeam(s.rows.find(r=>r.id===changes.caseId)?.team || row?.team || '')
     if ('caseId' in changes) {
       setCaseId(changes.caseId || '')
       if (kind==='loans') form.setFieldValue('loanFiles',[])
       if (kind === 'archives') form.setFieldValue('checklist',archiveRequired(s,changes.caseId || ''))
     }
     if (kind==='office' && 'day' in changes && (!form.getFieldValue('leaveEnd') || form.getFieldValue('leaveEnd') < changes.day!)) form.setFieldValue('leaveEnd',changes.day)
+    if (kind==='rules' && 'applies' in changes) form.setFieldValue('parameters','')
+    if ('documentMode' in changes) setDocumentMode(changes.documentMode)
+    if (kind==='letters') {
+      const key=['caseId','type','documentMode','letterFormat','representedParty'].find(k=>k in changes)
+      if (key) {
+        form.setFieldsValue(letterChange(s,form.getFieldsValue(true),key))
+        setLetterFormat(form.getFieldValue('letterFormat') || '')
+      }
+    }
     if ('leaveMode' in changes) setLeaveMode(changes.leaveMode || '整天')
     if ('type' in changes) {
       setBusinessType(changes.type)
@@ -444,26 +500,53 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
   const pending = useRef(false)
   const submitForApproval = useRef(false)
   const [feeType, setFeeType] = useState(initial.feeType)
+  const caseImportFields = ['caseType','client','opponent','originalDate','caseState','lawyer','team','secret']
+  const [documentMode,setDocumentMode] = useState(initial.documentMode)
+  const [letterFormat,setLetterFormat] = useState(String(initial.letterFormat || ''))
+  const letterCase = s.rows.find(r=>r.id===caseId)
+  const formats = formatsForLetter(String(businessType),letterCase?.data.type)
+  const calculatorKind=Form.useWatch('applies',form) as string
   const shown = (f: Field) =>
-    kind === 'office' ? leaveFieldShown(f.key,String(businessType),leaveMode) : !intake ||
-    (!(f.key === 'opponent' && businessType === '刑事') &&
-      (!['defendant', 'relationship'].includes(f.key) || businessType === '刑事') &&
-      (f.key !== 'serviceTerm' || businessType === '非诉' || businessType === '顾问') &&
-      (f.key !== 'amount' || feeType !== '风险代理') &&
-      (f.key !== 'ratio' || feeType === '风险代理'))
+    kind==='letters' && ['adviserId','representedName','opposingName'].includes(f.key) ? businessType==='律师函' :
+    kind==='rules' && ['basis','parameters'].includes(f.key) ? businessType==='办案计算' && (f.key==='basis' || !!parameterHelp[calculatorKind]) :
+    kind==='letters' ? letterFieldShown(f.key,letterFormat,documentMode==='上传原件',formats.length>0) :
+    kind==='imports' && f.key==='recipient' ? businessType==='用印' :
+    kind==='imports' && f.key==='caseType' ? ['案件','合同'].includes(String(businessType)) :
+    kind === 'imports' ? businessType === '案件' || !caseImportFields.includes(f.key) :
+    kind === 'office' ? leaveFieldShown(f.key,String(businessType),leaveMode) :
+    !intake || intakeFieldShown(f.key, String(businessType), String(feeType))
   function ruleField(f: Field): Field {
+    if(kind==='seals' && f.key==='caseId') return {...f,required:businessType==='人口信息查询',tip:businessType==='人口信息查询'?'人口信息查询须关联已立案案件':'可关联案件或顾问单位。未关联时请填写利冲核查主体。'}
+    if(kind==='closing' && f.key==='settlement' && businessType==='解除委托')return {...f,tip:'财务核对实收和退款后，由终审人确认解除。审批通过前案件保持办理中。'}
+    if (f.key === 'team') return {
+      ...f, label: intake ? '案件归属' : '业务归属', options:assignableTeams(s,p,kind).map(t=>t.id),
+      tip: unavailableTeam && !formTeam ? '原所属团队已不可用，保存后将按个人办理。' : undefined,
+    }
+    if (kind==='closing' && f.key==='materials' && businessType!=='正常结案') return {...f,label:businessType==='解除委托'?'解除合同附件':'特殊办结证明材料',required:true}
+    if (kind==='letters' && f.key==='type' && row?.data.type && !f.options?.includes(row.data.type)) return {...f,options:[...(f.options || []),row.data.type]}
+    if (kind==='letters' && f.key==='letterFormat') return {...f,required:true,options:formats,tip:'审批通过后自动生成 Word 公函'}
+    if (kind==='letters' && f.key==='cause' && letterFormat && letterCase?.data.type==='刑事')
+      return {...f,required:true,label:'涉嫌罪名',tip:'请核对案件中带入的罪名，例如“盗窃罪”。'}
+    if (kind==='letters' && (f.key==='materials' || requiredLetterField(f.key))) return {...f,required:true}
+    if (kind==='imports' && f.key==='caseType' && businessType==='合同') return {...f,label:'合同类别',required:true}
     if (kind === 'office' && businessType === '请假') {
       if (f.key === 'leaveMode') return {...f,tip:'整天和半天按自然日计算，按小时按起止时间计算。'}
       if (f.key === 'day') return {...f,label:'开始日期'}
       if (['leaveEnd','startSession','endSession','leaveStartTime','leaveEndTime'].includes(f.key)) return {...f,required:true}
     }
-    if (intake && f.key === 'materials') return { ...f, tip:'请上传委托合同、笔录和风险告知书，文件名中注明材料类型。' }
+    if (intake) return { ...f, required: intakeFieldRequired(f, String(businessType), String(feeType)) }
     if (kind === 'files' && f.key === 'category')
       return {...f,type:'categoryName',options:archiveCategories(s,caseId)}
     if (kind==='loans' && f.key==='loanFiles') return {...f,options:of(s,'files').filter(x=>x.caseId===caseId && x.status==='已冻结' && (businessType!=='电子阅卷' || !!x.data.materials) && canSee(s,p,x)).map(x=>x.id)}
     if (kind === 'archives' && f.key === 'checklist')
       return {...f,options:archiveCategories(s,caseId,row?.caseId===caseId ? row : undefined)}
     if (kind !== 'rules') return f
+    if (businessType==='办案计算') {
+      if (f.key==='applies') return {...f,type:'select',label:'计算工具',options:calculatorNames,required:true}
+      if (f.key==='value') return {...f,type:'select',label:'使用状态',options:['启用','暂停']}
+      if (f.key==='basis') return {...f,required:true}
+      if (f.key==='parameters') return {...f,tip:parameterHelp[calculatorKind]+' 留空沿用内置标准。'}
+    }
     if (businessType === '归档材料' && f.key === 'value')
       return {...f,label:'必交材料分类',tip:'多个分类用顿号分隔，所选案类的清单在提交归档时生效。'}
     if (f.key === 'applies' && businessType === '风险代理准入')
@@ -472,7 +555,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
       return {...f,type:'select',options:['允许','禁止'],label:'是否允许风险代理'}
     if (f.key === 'value' && businessType === '笔录日期容差') return {...f,type:'number',label:'笔录与签约日期最大间隔（天）'}
     if (f.key === 'applies' && ['归档材料','风险代理准入','笔录日期容差','文书模板','函号'].includes(String(businessType))) {
-      const scopes = ['文书模板','函号'].includes(String(businessType)) ? [...new Set([...specs.letters.fields.find(x=>x.key==='type')!.options!,...specs.seals.fields.find(x=>x.key==='type')!.options!])] : specs.intake.fields.find(x=>x.key==='type')!.options!
+      const scopes = ['文书模板','函号'].includes(String(businessType)) ? [...new Set([...dictionaryOptions(s,'letters.type'),...dictionaryOptions(s,'seals.type')])] : dictionaryOptions(s,'intake.type')
       const available = businessType === '函号' ? scopes.filter(type => !['介绍信','调查专用证明'].includes(type)) : scopes
       return {...f,type:'select',options:['全所',...available]}
     }
@@ -487,16 +570,31 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
   )
   async function persist(raw: Record<string, unknown>, send: boolean) {
     const all = valuesOf({ ...initial, ...raw }, fields)
+    if (all.team && !teamIds.has(all.team)) {
+      form.setFieldValue('team', intake ? '' : undefined)
+      setFormTeam('')
+      form.setFields([{ name: 'team', errors: [intake ? '团队授权已变更，请确认案件归属后重试' : '团队授权已变更，请重新选择'] }])
+      form.scrollToField('team', { block: 'center' })
+      return false
+    }
+    if (kind==='opinions' && send && !readPosition(all.placement,all.materials)) {
+      form.setFields([{name:'placement',errors:['请预览意见书并确认盖章位置']}])
+      form.scrollToField('materials',{block:'center'})
+      return false
+    }
+    if (kind==='letters' && all.documentMode==='模板生成' && !formats.length) {
+      try {
+        const {letterDocument}=await import('./letterDocument')
+        const file=letterDocument(all,rule(s,'文书模板','',all.type),firmName,letterCase?.data.type==='刑事')
+        if (live) all.materials=await uploadFile(file)
+        else {all.materials=file.name+'~'+crypto.randomUUID();await keepFile(all.materials,file)}
+      } catch {setError('生成或保存函件原件失败，请重试。');return false}
+    }
+    if (kind === 'imports' && all.type !== '案件')
+      for (const key of caseImportFields) if (key!=='caseType' || all.type!=='合同') delete all[key]
     if (intake) {
       if (!all.title) all.title = '未命名受案草稿'
-      if (all.type === '刑事') all.opponent = ''
-      else {
-        all.defendant = ''
-        all.relationship = ''
-      }
-      if (!['非诉','顾问'].includes(all.type)) all.serviceTerm = ''
-      if (all.feeType === '风险代理') all.amount = ''
-      else all.ratio = ''
+      clearHiddenIntakeFields(all)
     }
     const done = await commit(
       (draft, user) => {
@@ -511,7 +609,7 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
         }
       },
       send ? '已提交审批' : '已保存',
-      { type: 'save', kind, id: row?.id, values: all, send,
+      { type: 'save', kind, id: row?.id, values: editChanges(kind,all,original), original, send,
         form:definition ? {releaseId:definition.releaseId,answers:(raw[answerKey] || initialAnswers) as Data} : undefined },
     )
     if (done) close()
@@ -519,10 +617,15 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
   }
   const title = (row ? '编辑' : '新增') + specs[kind].noun
   const visibleFields = fields.filter(shown).map(ruleField)
-  const canSubmit = !!(live && processNames[kind] && !(kind === 'office' && businessType === '工作日志'))
+  const canSubmit = !!(live && processNames[kind] && (kind!=='closing' || businessType==='解除委托') && !(kind === 'office' && businessType === '工作日志'))
   const nativeGrid = (items: Field[]) => <div className="record-form-grid">
-    {items.map(f => <div key={f.key} className={['textarea','upload','actions','stages'].includes(f.type || '') ? 'field-wide' : undefined}>
-      <FieldInput f={f}/>
+    {items.map(f => kind === 'roles' && f.key === 'members' ?
+      <Form.Item className="field-wide" key={f.key} name={f.key} label={f.label}>
+        <RoleMemberPicker members={of(s, 'people').filter(person => canSee(s, p, person)).map(person => ({
+          id: person.id, label: person.title, username: person.data.account || '', enabled: person.status === '启用',
+        }))}/>
+      </Form.Item> : <div key={f.key} className={['textarea','upload','actions','stages','opinionPosition'].includes(f.type || '') ? 'field-wide' : undefined}>
+      <FieldInput f={f} opinion={kind==='opinions'} intake={intake}/>
     </div>)}
   </div>
   const sections: RecordSection[] = editorSections(kind, kind === 'roles' ? visibleFields.filter(f => !['menus','actions','pageOps'].includes(f.key)) : visibleFields)
@@ -575,9 +678,9 @@ export function Editor({ state, open, afterOpenChange, close }: { state: EditorS
     <Form form={form} layout="horizontal" colon={false} initialValues={initial} onValuesChange={track}
       onFinish={values=>saveNative(values,intake || submitForApproval.current)}
       scrollToFirstError={{block:'center',focus:true}}>
-      <Form.Item noStyle shouldUpdate={(before,after)=>before.title !== after.title}>
+      <Form.Item noStyle shouldUpdate={(before,after)=>before.title !== after.title || before.type !== after.type}>
         {() => <RecordHeader title={form.getFieldValue('title') || row?.title || (intake ? '案件受理申请' : specs[kind].noun)}
-          status={row?.status || '未保存'} id={row?.id} owner={row ? label(s,row.owner) : p.title}
+          status={row?.status || '未保存'} id={row && (intake && form.getFieldValue('type') !== row.data.type ? '保存后重新分配' : recordNumber(s,row))} owner={row ? label(s,row.owner) : p.title}
           ownerLabel={processNames[kind] ? '申请人' : '登记人'} date={row?.date}/>}
       </Form.Item>
       {error && <Alert type="error" title={error} closable/>}

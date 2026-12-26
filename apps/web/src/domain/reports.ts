@@ -1,6 +1,7 @@
 import { type Store, type Row } from './catalog'
-import { get, of, canSee, allocations, label } from './model'
+import { get, of, canSee, allocations, label, archiveCompletionDay } from './model'
 import { cents } from './format'
+import { personalIntakeFilter, personalIntakeLabel } from './intakeForm'
 export interface Line {
   r: Row
   value: number
@@ -9,8 +10,11 @@ export interface Line {
   caseId?: string
 }
 export function reportGroup(s: Store, entry: Line, group: string) {
-  if (group === '团队') return label(s,entry.team ?? entry.r.team)
   const matter = entry.r.kind === 'intake' ? entry.r : get(s,entry.caseId ?? entry.r.caseId)
+  if (group === '团队') {
+    const team = entry.team ?? entry.r.team
+    return !team && matter?.kind === 'intake' ? personalIntakeLabel : label(s,team)
+  }
   return matter?.data.type || ((entry.caseId ?? entry.r.caseId) ? '案类未显示' : '未关联案件')
 }
 export function reportLines(
@@ -24,21 +28,26 @@ export function reportLines(
   const start = range[0] || '0000',
     end = range[1] || '9999',
     within = (date: string) => date >= start && date <= end
+  const matchesTeam = (matter: Row | undefined, fallback = '') => {
+    if (team === personalIntakeFilter.value) return matter?.kind === 'intake' && !matter.team
+    return !team || (matter?.team ?? fallback) === team
+  }
   const scope = of(s, 'intake').filter(
       (c) =>
-        c.data.caseNo && canSee(s, p, c) && (!team || c.team === team) && (!type || c.data.type === type),
+        c.data.caseNo && canSee(s, p, c) && matchesTeam(c) && (!type || c.data.type === type),
     ),
     ids = new Set(scope.map((c) => c.id)),
     line = (r: Row, value = 1, date = r.date, source = r): Line => ({
-      r, value, date, caseId:source.caseId, team:(source.caseId && get(s,source.caseId)?.team) || source.team,
+      r, value, date, caseId:source.caseId, team:get(s,source.caseId)?.team ?? source.team,
     })
   const docs = (kind: string) => of(s, kind).filter((r) => ids.has(r.caseId) && canSee(s, p, r))
   const approved = scope.filter((c) => within(c.data.approved || c.date)),
     closed = docs('closing').filter((r) => within(r.data.day || r.date)),
-    arch = docs('archives').filter((r) => r.status === '已归档' && within(r.date))
+    arch = docs('archives').filter(r=>r.status==='已归档')
+      .map(r=>line(r,1,archiveCompletionDay(r))).filter(x=>within(x.date))
   const financialDocs = (kind: string) => of(s,kind).filter(r => {
     const matter = get(s,r.caseId)
-    return canSee(s,p,r) && (!team || (matter?.team || r.team) === team) && (!type || matter?.data.type === type)
+    return canSee(s,p,r) && matchesTeam(matter, r.team) && (!type || matter?.data.type === type)
   })
   const receiptScope = financialDocs('receipts')
   const contracts = financialDocs('contracts')
@@ -100,7 +109,7 @@ export function reportLines(
         待归档: scope
           .filter((x) => x.status === '待归档' && closed.some((r) => r.caseId === x.id))
           .map((x) => line(x, 1, closed.find((r) => r.caseId === x.id)!.data.day)),
-        已归档: arch.map((x) => line(x)),
+        已归档: arch,
         已签发函件: [...docs('letters'), ...docs('seals')]
           .filter((x) => x.status === '已签发' && within(x.data.issuedDay || x.date))
           .map((x) => line(x, 1, x.data.issuedDay || x.date)),

@@ -15,6 +15,31 @@ export async function login(username, password, expectedStatus = 204) {
   }
   const token = async () => (await (await call('/api/auth/csrf')).json()).token
   assert.equal((await call('/api/auth/login','POST',{username,password},await token())).status,expectedStatus)
-  return { get: call, write: async (p,m,b) => call(p,m,b,await token()) }
+  async function prepareWrite(path,method,body) {
+    const csrf = await token()
+    return () => send(path,method,body,csrf)
+  }
+  async function write(path,method,body) {
+    return (await prepareWrite(path,method,body))()
+  }
+  async function send(path,method,body,csrf) {
+    const response=await call(path,method,body,csrf)
+    if (response.status!==202 || !path.endsWith('/commands')) return response
+    // A committed workflow request may still be projecting after engine replay.
+    // Observe that same request, never post a replacement.
+    let progress=await response.json()
+    const deadline=Date.now()+45000
+    while (progress.status==='pending' && Date.now()<deadline) {
+      assert.equal(progress.requestId,body.requestId)
+      await new Promise(resolve=>setTimeout(resolve,350))
+      const status=await call(path+'/'+body.requestId)
+      assert.equal(status.status,200)
+      progress=await status.json()
+    }
+    assert.equal(progress.requestId,body.requestId)
+    assert.equal(progress.status,'completed',JSON.stringify(progress))
+    return new Response(null,{status:204})
+  }
+  return { get: call, write, prepareWrite }
 }
 

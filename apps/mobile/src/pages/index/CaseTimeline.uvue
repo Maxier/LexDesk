@@ -1,0 +1,130 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { filterCases, relations, timelineTypes, timelineDate, weekday, type CaseLine, type Relation, type TimelineNode } from '../../../../web/src/domain/caseTimeline'
+import DeskIcon from './DeskIcon.uvue'
+
+const props=defineProps<{
+  lines:CaseLine[]; current?:CaseLine; year:string; nodes:TimelineNode[]
+  role:Relation; query:string; status:string; category:string
+}>()
+const emit=defineEmits<{
+  select:[id:string]; node:[item:TimelineNode]; role:[role:Relation]; query:[q:string]; status:[s:string]; category:[s:string]
+}>()
+const search=computed({get:()=>props.query,set:v=>emit('query',v)})
+const results=computed(()=>filterCases(props.lines,props.role,props.query,props.status))
+const states=computed(()=>['全部状态',...new Set(props.lines.filter(c=>c.relations.includes(props.role)).map(c=>c.status))])
+const types=computed(()=>['业务与审批',...timelineTypes(props.current)])
+function selectStatus(e:{detail:{value:number|string}}){emit('status',Number(e.detail.value)?states.value[Number(e.detail.value)]:'')}
+function selectType(e:{detail:{value:number|string}}){emit('category',Number(e.detail.value)?types.value[Number(e.detail.value)]:'')}
+function clear(){emit('query','');emit('status','')}
+</script>
+<template>
+  <view class="case-path">
+    <template v-if="!current">
+      <view class="oa-row path-search">
+        <DeskIcon name="search" :size="18"/>
+        <input v-model="search" class="row-spacer" placeholder="搜索案件、案号或承办律师" placeholder-class="hint-text" confirm-type="search" aria-label="搜索案件" />
+        <button v-if="query" class="plain" aria-label="清除搜索" @tap="emit('query','')"><DeskIcon name="x" :size="17"/></button>
+      </view>
+      <view class="path-tabs">
+        <button v-for="r in relations" :key="r" class="plain" :class="{active:role===r}" :aria-pressed="role===r" @tap="emit('role',r)">{{r}}</button>
+      </view>
+      <view class="oa-row path-filter">
+        <text class="row-spacer meta">最近更新 · {{results.length}} 件</text>
+        <picker :range="states" :value="status?states.indexOf(status):0" @change="selectStatus">
+          <view class="oa-row meta">{{status||'全部状态'}}<DeskIcon name="chevron-down" :size="15"/></view>
+        </picker>
+      </view>
+      <button v-for="c in results" :key="c.id" class="plain path-matter" @tap="emit('select',c.id)">
+        <text class="path-title">{{c.title}}</text>
+        <text class="meta">{{c.number||c.status}}</text>
+        <view class="oa-row meta">
+          <text class="row-spacer">{{c.events[0]?.title||c.next?.title}}</text>
+          <text>{{timelineDate(c.events[0]?.date||c.next?.date||'',year)}}</text>
+          <DeskIcon name="chevron-right" :size="15"/>
+        </view>
+      </button>
+      <view v-if="!results.length" class="empty">
+        <text>{{query||status?'没有匹配的案件':'暂无'+role.slice(1)+'案件'}}</text>
+        <button v-if="status||query" class="quiet" @tap="clear">清空筛选</button>
+      </view>
+    </template>
+    <template v-else>
+      <text class="path-name">{{current.title}}</text>
+      <view class="oa-row path-meta meta"><text v-if="current.number">{{current.number}}</text>
+        <text v-if="current.lawyer">·　{{current.lawyer}}</text><text>{{current.status}}</text></view>
+      <button v-if="current.next" class="plain oa-row path-plan" @tap="emit('node',current.next)">
+        <view class="path-day"><text>{{weekday(current.next.date)}}</text>{{Number(current.next.date.slice(8))}}</view>
+        <view class="row-spacer"><text class="meta">下一安排 · {{timelineDate(current.next.date,year)}}</text>
+          <text class="path-title">{{current.next.title}}</text></view>
+        <text>{{current.next.time}}</text><DeskIcon name="chevron-right" :size="16"/>
+      </button>
+      <view class="oa-row path-filter">
+        <text class="row-spacer section-title">办理历程</text>
+        <picker :range="types" :value="category?types.indexOf(category):0" @change="selectType">
+          <view class="oa-row meta">{{category||'业务与审批'}}<DeskIcon name="chevron-down" :size="15"/></view>
+        </picker>
+      </view>
+      <button v-for="(e,i) in nodes" :key="e.key" class="plain path-entry" :aria-label="[e.date,e.time,e.title,e.amount,e.subtitle,'查看详情'].join(' ')" @tap="emit('node',e)">
+        <view class="path-date">
+          <template v-if="!i||e.date!==nodes[i-1].date">
+            <text v-if="e.date.slice(0,4)!==year" class="meta">{{e.date.slice(0,4)}}年</text>
+            <text>{{timelineDate(e.date,e.date.slice(0,4))}}</text><text class="meta">{{weekday(e.date)}}</text>
+          </template>
+        </view>
+        <view class="path-rail">
+          <view v-if="i" class="path-stem before"></view><view v-if="i<nodes.length-1" class="path-stem after"></view>
+          <view :class="['path-dot',{'finance':e.category==='财务','archive':e.category==='结案与归档'}]"><DeskIcon :name="e.icon" :size="18"/></view>
+        </view>
+        <view class="row-spacer path-copy">
+          <text v-if="e.time" class="meta">{{e.time}}</text>
+          <text class="path-title">{{e.title}}</text><text v-if="e.subtitle" class="meta">{{e.subtitle}}</text>
+          <text v-if="e.amount" class="path-price">{{e.amount}}</text>
+          <view v-else-if="e.file" class="oa-row path-chip"><DeskIcon name="file-text" :size="15"/><text class="path-filename">{{e.file}}</text></view>
+        </view>
+      </button>
+      <view v-if="!nodes.length" class="empty">暂无办理记录</view>
+    </template>
+  </view>
+</template>
+<style scoped>
+.case-path{color:var(--ink);font-size:var(--reader-size);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.path-search,.path-tabs{background:var(--path-well,var(--soft));border-radius:var(--path-radius,22px)}
+.path-search{padding:0 15px;height:44px;gap:10px;color:var(--sub)}
+.path-search input{color:var(--ink);font-size:var(--reader-size);background:transparent}
+/* #ifdef H5 */
+.path-search :deep(input){background:transparent}
+.path-search:focus-within,.case-path button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* #endif */
+.case-path .oa-row{display:flex;flex-direction:row;align-items:center}
+.path-tabs{display:flex;flex-direction:row;margin-top:12px;padding:3px}
+.case-path .path-tabs button{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:0;flex:1;text-align:center;font-size:var(--label);color:var(--sub);border-radius:var(--path-control,19px)}
+.case-path .path-tabs .active{color:var(--path-tab-text,var(--accent));background:var(--path-tab,var(--paper));box-shadow:var(--path-tab-shadow,var(--shadow));font-weight:600}
+.path-filter{margin-top:12px}
+.path-filter .oa-row{min-height:44px;gap:5px;color:var(--accent)}
+.case-path .path-matter,.case-path .path-entry{width:100%;display:flex;text-align:left;align-items:stretch;gap:11px;line-height:1.45}
+.case-path .path-matter{padding:14px 2px 15px;flex-direction:column;gap:4px;border-bottom:1px solid var(--line)}
+.path-matter .oa-row{margin-top:6px;gap:6px}
+.path-matter .oa-row text,.path-meta text{color:var(--sub);font-size:var(--label)}
+.path-title,.path-name,.path-price{display:block;font-weight:600}
+.path-title{font-size:calc(var(--reader-size)*1.07);line-height:1.46}
+.path-name{font-size:calc(var(--reader-size)*1.43);line-height:1.38}
+.path-meta{margin-top:9px;gap:9px;flex-wrap:wrap}
+.case-path .path-plan{display:flex;text-align:left;background:var(--wash);padding:12px;gap:10px;width:100%;margin-top:20px;border-radius:var(--path-radius,18px);line-height:1.4}
+.path-plan .meta{color:var(--accent)}
+.path-plan .path-title{font-size:var(--reader-size)}
+.path-day{background:var(--paper);border-radius:var(--path-control,13px);box-shadow:var(--path-tab-shadow,var(--shadow));display:flex;align-items:center;justify-content:center;flex-direction:column;min-width:48px;height:50px;font-size:22px;font-weight:600;line-height:1.18}
+.path-day text{font-size:12px;color:var(--accent)}
+.path-date{width:5.1em;font-size:calc(var(--reader-size)*.9);padding-top:16px;font-weight:550}
+.path-date text:not(.meta){font-size:calc(var(--reader-size)*.9);letter-spacing:-.03em;white-space:nowrap}
+.path-date text,.path-copy .meta{display:block}
+.path-rail{width:32px;flex:none;position:relative;padding-top:15px;display:flex;flex-direction:row;justify-content:center;align-items:flex-start}
+.path-dot{background:var(--accent);color:var(--cta);width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:50%}
+.path-dot.finance{background:var(--teal)}.path-dot.archive{background:var(--sub)}
+.path-stem{position:absolute;width:2px;left:15px;background:var(--line)}.path-stem.before{top:0;height:12px}.path-stem.after{top:50px;bottom:0}
+.path-copy{padding:12px 0 18px;min-width:0}
+.path-price{font-size:calc(var(--reader-size)*1.12);color:var(--teal);margin-top:5px}
+.path-chip{width:fit-content;max-width:100%;box-sizing:border-box;gap:5px;margin-top:7px;border-radius:var(--path-control,10px);border:1px solid var(--line);padding:6px 9px;font-size:var(--caption);background:var(--path-well,var(--soft));color:var(--accent)}
+.path-chip .path-filename{display:block;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:355px){.case-path .path-entry{gap:7px}.path-date,.path-date text:not(.meta){font-size:13px}}
+</style>

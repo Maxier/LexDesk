@@ -16,6 +16,8 @@ export function DistributionDrawer({close}:{close:()=>void}) {
   const [lines,setLines]=useState<Data[]>([emptyLine()]), [saving,setSaving]=useState(false)
   const key=(receipt:string,contract:string)=>JSON.stringify([receipt,contract])
   const source=sources.find(x=>key(x.receipt.id,x.contract.id)===sourceId)
+  const missingRecipient=(contract: typeof sources[number]['contract'])=>!contract.team &&
+    !recipients(s,contract,'主办').length && !recipients(s,contract,'协办').length
   const update=(index:number,values:Data)=>setLines(old=>old.map((line,i)=>i===index?{...line,...values}:line))
   let amounts: ReturnType<typeof distributionAmounts>=[], error=''
   if (source) {
@@ -38,14 +40,15 @@ export function DistributionDrawer({close}:{close:()=>void}) {
       {title:'创收来源',content:<>
         <Form.Item label="分配事由" required><Input value={title} maxLength={200} onChange={e=>setTitle(e.target.value)}/></Form.Item>
         <Form.Item label="已核销律师费" required><Select showSearch optionFilterProp="label" value={sourceId || undefined}
-          placeholder="选择到账单与合同期次" notFoundContent="当前团队暂无可分配的已核销律师费"
-          options={sources.map(x=>({value:key(x.receipt.id,x.contract.id),label:[label(s,x.contract.team),x.receipt.title,x.receipt.id,x.contract.title,x.contract.data.installment,'可分配 ¥'+money(amountOf(x.available))].filter(Boolean).join(' · ')}))}
+          placeholder="选择到账单与合同期次" notFoundContent="当前暂无可分配的已核销律师费"
+          options={sources.map(x=>({value:key(x.receipt.id,x.contract.id),disabled:missingRecipient(x.contract),label:[missingRecipient(x.contract)?'请先补充有效主办或协办人员':'',x.contract.team?label(s,x.contract.team):'个人办理',x.receipt.title,x.receipt.id,x.contract.title,x.contract.data.installment,'可分配 ¥'+money(amountOf(x.available))].filter(Boolean).join(' · ')}))}
           onChange={v=>{setSourceId(v);setLines([emptyLine()])}}/></Form.Item>
         {source && <p>已核销 ¥{money(amountOf(source.total))}　已分配 ¥{money(amountOf(source.total-source.available))}　剩余 ¥{money(amountOf(source.available))}</p>}
       </>},
       {title:'分配明细',content:<>
         {lines.map((line,i)=><div className="record-form-grid" key={i}>
-          <Form.Item label="分配对象"><Select value={line.shareRole} options={['团队留存','主办','协办'].map(value=>({value}))}
+          {source && !recipients(s,source.contract,line.shareRole).length && <Alert type="warning" message="未找到对应收款人，请先核对主办或协办人员。"/>}
+          <Form.Item label="分配对象"><Select value={line.shareRole} options={(source?.contract.team?['团队留存','主办','协办']:['主办','协办']).map(value=>({value}))}
             onChange={v=>update(i,{shareRole:v,beneficiary:v==='团队留存'?source?.contract.team || '':''})}/></Form.Item>
           <Form.Item label="收款人或团队" required><Select value={line.beneficiary || undefined} disabled={!source}
             options={source?recipients(s,source.contract,line.shareRole).map(r=>({value:r.id,label:r.title})):[]}

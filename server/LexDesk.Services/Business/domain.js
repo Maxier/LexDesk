@@ -24,6 +24,8 @@ var Workspace = (() => {
   __export(workspace_exports, {
     execute: () => execute,
     hydrate: () => hydrate,
+    ledgerScope: () => ledgerScope,
+    opinionAccess: () => opinionAccess,
     query: () => query,
     recordConflictCheck: () => recordConflictCheck,
     sealLibraryAccess: () => sealLibraryAccess,
@@ -32,6 +34,117 @@ var Workspace = (() => {
     visibleCheck: () => visibleCheck
   });
 
+  // apps/web/src/domain/officeLetter.ts
+  var civilLetter = "民事一般格式";
+  var criminalLetter = "刑事一般格式";
+  var aidLetter = "法律帮助固定格式";
+  var letterFormats = [civilLetter, criminalLetter, aidLetter];
+  var aidCourt = "宜昌市三峡坝区人民法院";
+  var civilFields = ["plaintiff", "defendingParty", "representedParty"];
+  var additionalLawyer = ["secondLawyer", "secondPhone"];
+  var templateFields = ["letterFormat", "cause", "suspect", "principal", "letterLawyer", "lawyerPhone", ...civilFields, ...additionalLawyer];
+  function formatsForLetter(type, caseType) {
+    if (!["案件公函", "代理公函", "所函"].includes(type)) return [];
+    if (caseType === "民事") return [civilLetter];
+    if (caseType === "刑事") return [criminalLetter, aidLetter];
+    return caseType ? [] : letterFormats;
+  }
+  function letterFieldShown(key, format, upload, available) {
+    if (key === "materials") return upload;
+    if (!templateFields.includes(key)) return true;
+    if (upload || !available) return false;
+    if (key === "letterFormat") return true;
+    if (!format) return false;
+    if (civilFields.includes(key)) return format === civilLetter;
+    if (key === "suspect") return format !== civilLetter;
+    if (key === "principal") return format === criminalLetter;
+    if (additionalLawyer.includes(key)) return format !== aidLetter;
+    return true;
+  }
+  function letterDefaults(s, c) {
+    const d = c?.data || {};
+    const lawyer = s.rows.find((r) => r.kind === "people" && r.id === d.lawyer);
+    return {
+      party: d.client || "",
+      cause: (d.subject || "").replace(/[\r\n\t]+/g, " "),
+      principal: d.client || "",
+      suspect: d.defendant || "",
+      letterLawyer: lawyer?.title || "",
+      lawyerPhone: lawyer?.data.phone || "",
+      secondLawyer: "",
+      secondPhone: "",
+      representedParty: "",
+      plaintiff: "",
+      defendingParty: ""
+    };
+  }
+  function prepareLetter(s, c, d) {
+    const formats = formatsForLetter(d.type, c?.data.type);
+    const upload = d.documentMode === "上传原件";
+    if (formats.length && !upload) {
+      const defaults = letterDefaults(s, c);
+      d.documentMode = "模板生成";
+      d.letterFormat ||= c ? formats[0] : "";
+      for (const key of ["letterLawyer", "lawyerPhone", "cause", "party", "suspect", "principal"])
+        d[key] ??= defaults[key];
+      if (d.letterFormat === aidLetter) d.recipient ||= aidCourt;
+      d.materials = "";
+    }
+    for (const key of templateFields)
+      if (!letterFieldShown(key, d.letterFormat, upload, formats.length > 0)) delete d[key];
+    delete d.letterBody;
+  }
+  function confirmLetter(d, caseType) {
+    const formats = formatsForLetter(d.type, caseType);
+    if (d.documentMode === "上传原件" || !formats.length) return;
+    if (!formats.includes(d.letterFormat)) throw Error("请选择与案件类型相符的公函格式");
+    const text = (key, label2, optional = false) => {
+      const value = (d[key] || "").trim();
+      if (!value && !optional) throw Error("请填写" + label2);
+      if (value.length > 200 || /[\u0000-\u001f]/.test(value)) throw Error(label2 + "须为 200 字以内的单行文字");
+      return value;
+    };
+    const recipient = text("recipient", "收件单位").replace(/[：:]+$/, "").trim();
+    if (!recipient) throw Error("请填写收件单位");
+    d.recipient = recipient;
+    const lawyerName = (key, label2, optional = false) => {
+      const value = text(key, label2, optional);
+      const name2 = value.replace(/律师$/, "").trim();
+      if (value && !name2) throw Error("请填写" + label2 + "姓名");
+      return name2;
+    };
+    const lawyer = lawyerName("letterLawyer", "承办律师");
+    d.lawyerPhone = text("lawyerPhone", "律师电话");
+    const second = lawyerName("secondLawyer", "第二位律师", true);
+    const phone2 = text("secondPhone", "第二位律师电话", true);
+    if (!!second !== !!phone2) throw Error("请同时填写第二位律师姓名和电话");
+    if (second === lawyer) throw Error("两位律师不能重复");
+    const lawyers = second ? lawyer + "、" + second : lawyer;
+    const cause = text("cause", "案由").replace(/一案[。]?$/, "");
+    if (!cause) throw Error("请填写案由");
+    if (d.letterFormat === civilLetter) {
+      const side = text("representedParty", "代理哪一方");
+      if (!["原告", "被告"].includes(side)) throw Error("请选择代理原告或被告");
+      const plaintiff = text("plaintiff", "原告"), defendant = text("defendingParty", "被告");
+      d.letterBody = "贵院受理的" + plaintiff + "诉" + defendant + cause + "一案，现" + side + text("party", "函件当事人") + "委托本所" + lawyers + "律师担任其诉讼代理人。";
+    } else {
+      const court = recipient.includes("法院");
+      const police = /公安|分局|派出所/.test(recipient);
+      if (d.letterFormat === aidLetter && !court) throw Error("法律帮助固定格式的收件单位须为法院");
+      if (!court && !police && !recipient.includes("检察院")) throw Error("请填写公安机关、检察院或法院全称");
+      const suspect = text("suspect", "犯罪嫌疑人／被告人");
+      const crime = cause.replace(/^涉嫌/, "").replace(/罪$/, "").trim();
+      if (!crime) throw Error("请填写涉嫌罪名");
+      const lead = (police ? "贵局" : "贵院") + "受理的" + (court ? "被告人" : "犯罪嫌疑人") + suspect + "涉嫌" + crime + "罪一案，";
+      if (d.letterFormat === aidLetter)
+        d.letterBody = lead + "依据贵院提供法律帮助的通知，现指派本所" + lawyer + "律师担任其辩护人。";
+      else {
+        const principal = text("principal", "委托人");
+        d.letterBody = lead + "现" + (principal === suspect ? "其本人" : "其家属" + principal) + "委托本所" + lawyers + "律师作为其辩护人。";
+      }
+    }
+  }
+
   // apps/web/src/domain/catalog.ts
   var groups = [
     ["work", "工作台", "home:我的工作台 messages:消息中心 calendar:我的日程 tools:办公工具"],
@@ -39,11 +152,11 @@ var Workspace = (() => {
     ["projects", "项目管理", "projects:项目台账 projectTasks:我的项目任务 projectStats:项目统计"],
     ["clients", "客户与顾问", "clients:客户与当事人 advisers:法律顾问台账 services:客情与服务记录"],
     ["approval", "审批中心", "launch:发起申请 pending:待我审批 initiated:我发起的 handled:我已办理 exceptions:流程异常"],
-    ["letters", "函件与用印", "letters:开函申请 seals:用章申请 issued:签发与用印台账 sealLibrary:印章维护"],
+    ["letters", "函件与用印", "letters:开函申请 opinions:合同审查意见书 seals:用章申请 issued:签发与用印台账 sealLibrary:印章维护"],
     [
       "finance",
       "合同与财务",
-      "contracts:合同与应收 receipts:到账与认领 invoices:发票管理 deposits:押金与退还 expenses:费用报销 shares:创收与分配"
+      "contracts:合同与应收 receipts:到账与认领 invoices:发票管理 deposits:押金登记表 expenses:费用报销 shares:创收与分配"
     ],
     ["archives", "卷宗档案", "files:电子卷宗 archives:归档验收 archived:档案台账 loans:借阅与归还"],
     [
@@ -51,11 +164,11 @@ var Workspace = (() => {
       "行政办公",
       "directory:通讯录 notices:公告通知 library:律所资料库 office:日常申请与工作日志"
     ],
-    ["reports", "统计报表", "business:业务统计 financial:财务统计"],
+    ["reports", "统计报表", "firmAnalytics:经营分析 lawyerAnalytics:律师个人分析 business:业务统计 financial:财务统计"],
     [
       "settings",
       "系统设置",
-      "people:人员管理 departments:部门管理 roles:角色管理 permissions:权限管理 flows:流程配置 forms:表单设计器 rules:业务规则与模板 imports:历史台账补录 audit:操作记录"
+      "people:人员管理 departments:部门管理 roles:角色管理 permissions:权限管理 flows:流程配置 forms:表单设计器 dictionaries:字典管理 rules:业务规则与模板 imports:历史台账补录 audit:操作记录"
     ]
   ].map(([id, name2, entries]) => ({
     id,
@@ -79,7 +192,7 @@ var Workspace = (() => {
   var name = (label2) => t("title", label2, "text", true);
   var memo = t("note", "备注／依据", "textarea");
   var member = t("lawyer", "承办律师", "people", true);
-  var team = t("team", "所属团队", "teams", true);
+  var team = t("team", "所属团队", "teams", false);
   var matter = t("caseId", "关联案件", "case");
   var amount = t("amount", "金额（元）", "money", true);
   var date = (key, label2) => t(key, label2, "date", true);
@@ -118,7 +231,7 @@ var Workspace = (() => {
   ]);
   define("flows", "流程模板", "process reviewer fallback version", [
     name("模板名称"),
-    sel("process", "适用业务", "受案/开函/用章/开票/退押/归档/报销/借阅/日常申请/项目审批"),
+    sel("process", "适用业务", "受案/开函/解除合同/用章/合同审查意见书/开票/归档/报销/借阅/日常申请/项目审批"),
     t("teams", "适用团队（留空为全所）", "teamsMulti"),
     t("reviewer", "首节点角色", "role", true),
     t("nextRole", "后续复核角色", "role"),
@@ -134,16 +247,27 @@ var Workspace = (() => {
   ]);
   define("rules", "规则", "type value version effective", [
     name("规则名称"),
-    sel("type", "规则类型", "案号/收费标准/风险代理准入/笔录日期容差/函号/文书模板/首函押金/归档材料"),
+    sel("type", "规则类型", "案号/档号/收费标准/风险代理准入/笔录日期容差/函号/文书模板/首函押金/归档材料/办案计算"),
     t("value", "规则内容或金额", "textarea", true),
+    t("parameters", "标准参数", "textarea"),
+    t("basis", "核对依据／文号"),
     t("applies", "适用范围", "text", false),
     date("effective", "生效日"),
     memo
   ]);
   define("imports", "补录行", "type oldNo amount mapping", [
     name("记录名称"),
-    sel("type", "历史样表", "案件/合同/公函/押金期初/档案"),
+    sel("type", "历史样表", "案件/合同/用印/公函/押金期初/档案"),
     t("oldNo", "原台账编号", "text", true),
+    t("recipient", "用印去向"),
+    sel("caseType", "案件类型", caseTypes, false),
+    t("client", "委托方"),
+    t("opponent", "对方当事人"),
+    t("originalDate", "原受案日期", "date"),
+    sel("caseState", "原案件状态", "办理中/待归档/已归档", false),
+    t("lawyer", "承办律师", "people"),
+    t("team", "所属团队", "teams"),
+    sel("secret", "保密级别", "普通/密案", false),
     matter,
     amount,
     t("expected", "原账金额（元）", "money"),
@@ -170,6 +294,7 @@ var Workspace = (() => {
     t("identity", "脱敏证件／统一信用代码"),
     t("phone", "联系电话"),
     t("contact", "联系人"),
+    t("materials", "客户档案材料", "upload"),
     team,
     memo
   ]);
@@ -184,6 +309,7 @@ var Workspace = (() => {
     date("start", "服务起始"),
     date("end", "服务截止"),
     amount,
+    t("materials", "顾问合同附件", "upload"),
     sel("exempt", "系列案件免押", "否/是")
   ]);
   define("services", "服务记录", "client type nextDate lawyer", [
@@ -196,7 +322,7 @@ var Workspace = (() => {
     t("letterId", "关联函件", "letter"),
     memo
   ]);
-  define("intake", "受案申请", "type client lawyer team", [
+  define("intake", "受案申请", "intakeNo type client lawyer team", [
     name("案件名称"),
     sel("type", "案件类型", caseTypes),
     t("client", "委托方／委托家属", "party", true),
@@ -206,7 +332,7 @@ var Workspace = (() => {
     t("subject", "案由或项目内容", "textarea", true),
     t("serviceTerm", "非诉服务期间"),
     member,
-    team,
+    { ...team, required: false },
     t("assistants", "协办人员", "peopleMulti"),
     sel("secret", "保密级别", "普通/密案"),
     sel("feeType", "收费方式", "固定收费/风险代理"),
@@ -216,17 +342,24 @@ var Workspace = (() => {
     date("applied", "申请日期"),
     date("signed", "签约日期"),
     date("interview", "笔录日期"),
-    t("materials", "受案附件", "upload", true),
+    t("contractFiles", "合同上传", "upload", true),
+    t("otherFiles", "其他附件", "upload"),
     t("feeBasis", "适用收费依据", "textarea", true)
   ]);
   define("closing", "结案登记", "caseId type day settlement", [
     matter,
-    sel("type", "办理类型", "正常结案/解除委托"),
+    sel("type", "办理类型", "正常结案/解除委托/其他特殊原因"),
     date("day", "办结日期"),
     t("contract", "原合同", "contract"),
+    t("materials", "办结证明材料", "upload"),
     t("result", "办结结果／解除原因", "textarea", true),
     t("settlement", "款项结算安排", "textarea", true)
   ]);
+  var sealSubjects = [
+    t("adviserId", "关联顾问单位", "adviser"),
+    t("representedName", "委托方名称（利冲核查）"),
+    t("opposingName", "相对方名称（利冲核查）")
+  ];
   define("letters", "开函申请", "caseId type recipient copies", [
     name("函件事由"),
     sel("path", "开函路径", "已登记案件/历史案件/刑事临时事项"),
@@ -234,11 +367,36 @@ var Workspace = (() => {
     t("oldNo", "旧案号／临时事项号"),
     t("proof", "补录或特批依据"),
     date("due", "办理／补登期限"),
-    sel("type", "函种", "代理公函/刑事会见函/律师函/介绍信/调查专用证明"),
+    sel("type", "函类", "案件公函/律师函/会见函/所函"),
+    sel("documentMode", "文书来源", "模板生成/上传原件", false),
+    t("letterFormat", "公函格式", "select", false, letterFormats),
+    t("materials", "函件原件", "upload"),
+    t("sealMode", "用印方式", "select", false, ["线下用印", "图片盖章"]),
+    t("seal", "申请印章类别", "select", false, ["律所公章", "业务专用章", "其他印章", "签发时选择"]),
+    sel("representedParty", "代理哪一方", "原告/被告", false),
+    t("plaintiff", "原告"),
+    t("defendingParty", "被告"),
+    t("letterLawyer", "承办律师姓名"),
+    t("lawyerPhone", "律师电话"),
+    t("secondLawyer", "第二位律师姓名"),
+    t("secondPhone", "第二位律师电话"),
+    t("suspect", "犯罪嫌疑人／被告人"),
+    t("principal", "委托人"),
+    t("cause", "案由"),
     t("party", "函件当事人", "text", true),
     t("recipient", "收件单位", "text", true),
     t("copies", "份数", "number", true),
     t("client", "关联客户", "client"),
+    ...sealSubjects,
+    memo
+  ]);
+  define("opinions", "合同审查意见书", "recipient caseId issuedDay", [
+    name("意见书名称"),
+    t("recipient", "收件单位或个人", "text", true),
+    matter,
+    ...sealSubjects,
+    t("materials", "意见书原件", "upload", true),
+    t("placement", "盖章位置", "opinionPosition"),
     memo
   ]);
   var sealCategories = ["律所公章", "业务专用章", "合同专用章", "财务专用章", "其他印章"];
@@ -247,6 +405,7 @@ var Workspace = (() => {
     sel("type", "文书用途", "介绍信/调查专用证明/人口信息查询/律师函/法律意见书/投标报价/其他/合同"),
     matter,
     t("client", "关联客户", "client"),
+    ...sealSubjects,
     t("sealMode", "用印方式", "select", false, ["线下用印", "图片盖章"]),
     t("seal", "申请印章类别", "select", true, [...sealCategories, "签发时选择"]),
     t("recipient", "去向", "text", true),
@@ -271,6 +430,8 @@ var Workspace = (() => {
     amount,
     date("day", "到账日"),
     t("voucher", "到账凭证号", "text", true),
+    t("contract", "关联合同期次", "contract"),
+    t("otherMatter", "关联项目／顾问合同", "otherMatter"),
     matter,
     memo
   ]);
@@ -278,6 +439,7 @@ var Workspace = (() => {
     name("开票事项"),
     matter,
     t("contract", "关联合同期次", "contract"),
+    t("otherMatter", "关联项目／顾问合同", "otherMatter"),
     t("buyer", "发票抬头", "text", true),
     t("taxId", "税号／身份标识", "text", true),
     amount,
@@ -370,8 +532,10 @@ var Workspace = (() => {
   };
   var processNames = {
     intake: "受案",
+    closing: "解除合同",
     letters: "开函",
     seals: "用章",
+    opinions: "合同审查意见书",
     invoices: "开票",
     deposits: "退押",
     archives: "归档",
@@ -382,6 +546,24 @@ var Workspace = (() => {
   var actions = ["编辑", "审批", "导出", "配置"];
   var metaLabels = {
     actual: "票面金额（元）",
+    financeReceived: "实收律师费（元）",
+    refundDue: "应退律师费（元）",
+    refundPaid: "已退律师费（元）",
+    refundVoucher: "退款凭证号",
+    financeNote: "财务核对说明",
+    financeCheckedBy: "核对人",
+    financeCheckedAt: "财务核对时间",
+    conflictFlag: "利冲结果",
+    conflictCheckedAt: "利冲核查时间",
+    conflictDecision: "利冲处置",
+    adviserId: "关联顾问单位",
+    postedFee: "已核销律师费（元）",
+    depositCheckedBy: "押金核验人",
+    closingChecklist: "归档必交材料",
+    letterStage: "开函顺序",
+    letterDeposit: "押金核验",
+    depositDue: "首函应交（元）",
+    verifiedDeposit: "已核押金（元）",
     id: "单据号",
     owner: "发起人",
     team: "团队",
@@ -394,6 +576,7 @@ var Workspace = (() => {
     archiveNo: "档号",
     voucher: "凭证",
     ticket: "票号",
+    intakeNo: "受案编号",
     caseNo: "所内案号",
     handler: "经办人",
     status: "状态",
@@ -405,6 +588,9 @@ var Workspace = (() => {
     note: "说明",
     recipient: "接收人",
     issuedNo: "函号",
+    letterNo: "公函编号",
+    letterDate: "成文日期",
+    letterBody: "公函正文",
     currentRole: "当前经办角色",
     source: "业务单号",
     due: "到期日期",
@@ -423,7 +609,10 @@ var Workspace = (() => {
     amount: "金额（元）",
     type: "类型",
     check: "验收项目",
-    paidDay: "支付日期"
+    paidDay: "支付日期",
+    archivedDay: "归档日期",
+    handledDay: "办理日期",
+    paymentFailure: "付款失败原因"
   };
 
   // apps/web/src/domain/format.ts
@@ -436,10 +625,91 @@ var Workspace = (() => {
       String(d.getDate()).padStart(2, "0")
     ].join("-");
   }
-  var stamp = () => (/* @__PURE__ */ new Date()).toLocaleString("sv-SE");
-  var money = (v) => Number(v || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function stamp() {
+    const d = /* @__PURE__ */ new Date();
+    const two = (v) => String(v).padStart(2, "0");
+    return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+  }
+  var moneyOptions = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  var amountFormat = typeof Intl !== "undefined" && Intl.NumberFormat ? new Intl.NumberFormat("zh-CN", moneyOptions) : void 0;
+  var money = (v) => amountFormat?.format(Number(v || 0)) ?? Number(v || 0).toLocaleString("zh-CN", moneyOptions);
   var cents = (v = "0") => Math.round(Number(v || 0) * 100);
   var amountOf = (n) => (n / 100).toFixed(2);
+
+  // apps/web/src/domain/matterFlow.ts
+  var isTermination = (r) => r?.kind === "closing" && r.data.type === "解除委托";
+  var needsConflictCheck = (r) => !!r && (["intake", "opinions", "seals"].includes(r.kind) || r.kind === "letters" && r.data.type === "律师函");
+  var activeAdviser = (a) => !!a && a.kind === "advisers" && !["已删除", "已终止", "已解除", "已到期", "停用"].includes(a.status) && a.data.start <= day() && day() <= a.data.end;
+  var settlementFields = ["financeReceived", "refundDue", "refundPaid", "refundVoucher", "financeNote"];
+  var settlementKeys = [...settlementFields, "financeCheckedBy", "financeCheckedAt"];
+  function clearSettlement(d) {
+    for (const k of settlementKeys) delete d[k];
+  }
+  function financeReview(values, person2, posted) {
+    const amounts = settlementFields.slice(0, 3).map((k) => {
+      const value = values[k]?.trim();
+      if (!value || !/^\d{1,12}(?:\.\d{1,2})?$/.test(value)) throw Error("请核对实收、应退和已退律师费，未发生请填 0");
+      return cents(value);
+    });
+    const [received, due, paid] = amounts;
+    if (received < posted) throw Error("实收金额不能少于本案已核销律师费");
+    if (due > received || paid !== due) throw Error("请核对退款，应退不能超过实收，实退应与应退相符");
+    const refundVoucher = values.refundVoucher?.trim() || "", financeNote = values.financeNote?.trim() || "";
+    if (received !== posted && !financeNote) throw Error("实收与系统核销不一致，请填写差异说明");
+    if (paid && !refundVoucher) throw Error("请先实际退款并登记退款凭证号");
+    if (refundVoucher.length > 160 || financeNote.length > 2e3) throw Error("核对说明或凭证号过长");
+    return {
+      financeReceived: amountOf(received),
+      refundDue: amountOf(due),
+      refundPaid: amountOf(paid),
+      refundVoucher,
+      financeNote,
+      financeCheckedBy: person2,
+      financeCheckedAt: stamp()
+    };
+  }
+  function conflictProbe(s, row2) {
+    if (row2.kind === "intake") return row2;
+    const find = (id) => id ? s.rows.find((x) => x.id === id && x.status !== "已删除") : void 0;
+    const matter2 = find(row2.caseId), d = row2.data, adviser = find(d.adviserId);
+    const party = (id) => find(id)?.title || "";
+    const names = (...values) => join(values.flatMap((v) => list(v)).map((v) => v.trim()).filter(Boolean));
+    const client = names(matter2?.data.client || "", party(d.client), party(adviser?.data.client || ""), d.representedName, d.party);
+    const other = names(matter2?.data.opponent || "", d.opposingName);
+    return { ...row2, id: matter2?.id || row2.id, data: {
+      client,
+      defendant: matter2?.data.defendant || "",
+      counterparty: matter2?.data.counterparty || "",
+      opponent: other || (!client ? d.recipient : "")
+    } };
+  }
+  var financePending = (row2) => isTermination(row2) && !row2?.data.financeCheckedBy;
+  var depositPending = (row2) => row2?.kind === "letters" && row2.data.letterDeposit === "待核押" && !row2.data.depositCheckedBy;
+
+  // apps/web/src/domain/calculationRule.ts
+  var calculatorNames = ["律师费", "诉讼费", "仲裁费", "工伤赔偿", "交通赔偿", "贷款利息"];
+  var parameterHelp = {
+    诉讼费: "财产案件费率，每行填写一档“累计上限 费率百分数”，最后一档上限填 *。起算点为 10000 元。",
+    仲裁费: "商事仲裁受理费率，每行填写一档“累计上限 费率百分数”，最后一档上限填 *。起算点为 1000 元。",
+    工伤赔偿: "分三行填写月数。第一行为一至十级伤残补助，第二、三行分别为五至十级医疗和就业补助。数值用空格分隔。",
+    交通赔偿: "每行填写“标准年度 年度收入基数”，例如年度与金额以空格分隔。"
+  };
+  function calculationParameters(kind, text = "") {
+    if (!text.trim()) return [];
+    if (!parameterHelp[kind]) throw Error("本工具的金额和利率在测算时填写");
+    const rows = text.trim().split(/\r?\n/).map((line) => line.trim().split(/[\s，,]+/).map((v) => {
+      if (v === "*") return Infinity;
+      if (!/^\d+(\.\d+)?$/.test(v) || !Number.isFinite(Number(v))) throw Error("标准参数须为非负数");
+      return Number(v);
+    }));
+    if (rows.length > 100) throw Error("标准参数最多 100 行");
+    if (kind === "工伤赔偿") {
+      if (rows.length !== 3 || rows.some((r, i) => r.length !== [10, 6, 6][i] || r.some((n) => !Number.isFinite(n)))) throw Error(parameterHelp[kind]);
+    } else if (kind === "交通赔偿") {
+      if (rows.some((r) => r.length !== 2 || !Number.isInteger(r[0]) || r[0] < 1900 || r[0] > 2200 || !Number.isFinite(r[1]) || !r[1]) || new Set(rows.map((r) => r[0])).size !== rows.length) throw Error(parameterHelp[kind]);
+    } else if (rows.at(-1)?.[0] !== Infinity || rows.some((r, i) => r.length !== 2 || r[0] <= (i ? rows[i - 1][0] : kind === "诉讼费" ? 1e4 : 1e3) || r[1] > 100)) throw Error(parameterHelp[kind]);
+    return rows;
+  }
 
   // apps/web/src/domain/conflictReview.ts
   var reviewRules = {
@@ -568,25 +838,41 @@ var Workspace = (() => {
   }
 
   // apps/web/src/domain/intakeForm.ts
-  var materialSlots = { contractFiles: "合同", interviewFiles: "笔录", riskNoticeFiles: "风险告知" };
-  function classifiedMaterials(definition) {
-    return Object.keys(materialSlots).every((key) => definition.fields.some((field) => field.key === key && String(field.kind) === "fc:upload"));
+  var personalIntakeLabel = "个人办理";
+  var personalIntakeFilter = { value: "@personal", label: personalIntakeLabel };
+  function missingIntakeDetails(data) {
+    const keys = ["subject", "client", "lawyer", "feeBasis", "applied", "signed", "interview"];
+    return specs.intake.fields.filter((f) => keys.includes(f.key) && !data[f.key]?.trim());
   }
-  function attachments(value) {
-    if (!Array.isArray(value)) return [];
-    return value.map((file) => {
-      if (!file || typeof file.lexdeskAttachment !== "string") throw Error("受案材料无效，请重新上传");
-      return file.lexdeskAttachment;
-    });
+  function intakeFiles(data) {
+    if ("contractFiles" in data || "otherFiles" in data || !data.materials)
+      return { contractFiles: data.contractFiles || "", otherFiles: data.otherFiles || "" };
+    const submission = data.applicationForm ? JSON.parse(data.applicationForm) : void 0;
+    const answer = submission?.answers?.contractFiles;
+    const classified = new Set(Array.isArray(answer) ? answer.map((file) => file?.lexdeskAttachment) : []);
+    const contracts = [], others = [];
+    for (const file of list(data.materials)) {
+      if (classified.has(file) || file.split("~")[0].includes("合同")) contracts.push(file);
+      else others.push(file);
+    }
+    return { contractFiles: join(contracts), otherFiles: join(others) };
   }
   function intakeMaterialRequirement(data) {
-    const submission = data.applicationForm && JSON.parse(data.applicationForm);
-    const prior = submission && classifiedMaterials(submission.definition) ? submission.answers : void 0;
-    const files = list(data.materials);
-    for (const [key, label2] of Object.entries(materialSlots)) {
-      const classified = attachments(prior?.[key]);
-      if (!files.some((file) => classified.includes(file) || file.split("~")[0].includes(label2)))
-        return "缺少" + label2 + "附件，请按材料类型命名";
+    if (!list(data.contractFiles).some((file) => file.trim())) return "请上传合同附件";
+  }
+
+  // apps/web/src/domain/opinion.ts
+  var opinionRole = "opinionReviewer";
+  var opinionReviewer = "合同审查意见书审核人";
+  var opinionFile = /\.(pdf|docx?)$/i;
+  function readPosition(value, source) {
+    try {
+      const pos = JSON.parse(value);
+      if (pos.source !== source || !source || !Number.isInteger(pos.page) || pos.page < 1 || pos.page > 3e3 || !Number.isInteger(pos.revision) || pos.revision < 1 || pos.revision > 2147483647 || typeof pos.pageHash !== "string" || !/^[\da-f]{64}$/i.test(pos.pageHash) || typeof pos.sealId !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(pos.sealId) || ![pos.left, pos.top, pos.width, pos.height].every(Number.isFinite) || pos.left < 0 || pos.top < 0 || pos.width <= 0 || pos.height <= 0 || pos.left + pos.width > 1.0000001 || pos.top + pos.height > 1.0000001) return null;
+      const { pageHash, sealId, revision, page, left, top, width, height } = pos;
+      return { source, pageHash, sealId, revision, page, left, top, width, height };
+    } catch {
+      return null;
     }
   }
 
@@ -597,17 +883,22 @@ var Workspace = (() => {
     const scoped = { ...source };
     const records = /* @__PURE__ */ new Map();
     for (const row2 of scoped.rows) if (!records.has(row2.id)) records.set(row2.id, row2);
-    queryRecords.set(scoped, records);
+    queryRecords.set(scoped, { records, roles: of(scoped, "roles") });
     if (liveIntakeStores.has(source)) liveIntakeStores.add(scoped);
     return scoped;
   }
   var get = (s, id) => {
-    const records = queryRecords.get(s);
+    const records = queryRecords.get(s)?.records;
     return records ? records.get(id) : s.rows.find((r) => r.id === id);
   };
   var label = (s, id) => get(s, id)?.title || id || "—";
+  function recordNumber(s, r) {
+    const source = r.kind === "tasks" ? get(s, r.data.source) : r;
+    if (source?.kind === "letters" && source.data.letterNo) return source.data.letterNo;
+    return source?.kind === "intake" ? source.data.intakeNo || source.data.caseNo || r.id : r.id;
+  }
   var has = (v, id) => list(v).includes(id);
-  var rolesOf = (s, p) => of(s, "roles").filter((r) => r.status === "启用" && has(p.data.roles, r.id));
+  var rolesOf = (s, p) => (queryRecords.get(s)?.roles ?? of(s, "roles")).filter((r) => r.status === "启用" && has(p.data.roles, r.id));
   function access(s, p) {
     const roles = rolesOf(s, p);
     const menus = /* @__PURE__ */ new Set(["home", ...roles.flatMap((r) => list(r.data.menus))]);
@@ -621,6 +912,25 @@ var Workspace = (() => {
       team: roles.some((r) => r.data.scope === "所在团队")
     };
   }
+  function pageScope(s, p, page, action) {
+    const roles = rolesOf(s, p).filter((role) => has(role.data.menus, page) && (!action || has(role.data.actions, action) && (JSON.parse(role.data.pageOps || "{}")[page]?.includes(action) ?? true)));
+    return { all: roles.some((role) => role.data.scope === "全所"), team: roles.some((role) => role.data.scope === "所在团队") };
+  }
+  function resumableStatus(status) {
+    return ["草稿", "待补正", "已撤回"].includes(status);
+  }
+  function resumableTask(s, source) {
+    if (!source || !resumableStatus(source.status)) return void 0;
+    return s.rows.find((t2) => t2.kind === "tasks" && t2.data.source === source.id && t2.owner === source.owner && t2.status === source.status && (!source.data.instanceId || t2.data.instanceId === source.data.instanceId));
+  }
+  function privateDraft(r) {
+    return (processNames[r.kind] || r.kind === "applications") && !(r.kind === "office" && r.data.projectId) && resumableStatus(r.status);
+  }
+  function assignableTeams(s, p, page = "intake") {
+    const own = new Set(list(p.data.teams));
+    const all = pageScope(s, p, page, "编辑").all;
+    return of(s, "departments").filter((unit) => unit.status === "启用" && unit.data.type === "办案团队" && (all || own.has(unit.id)));
+  }
   function allowed(s, p, page, action) {
     return rolesOf(s, p).some((role) => {
       if (!has(role.data.menus, page) || !has(role.data.actions, action)) return false;
@@ -628,9 +938,13 @@ var Workspace = (() => {
       return !matrix[page] || matrix[page].includes(action);
     });
   }
-  var rule = (s, type, defaultValue = "", scope = "") => of(s, "rules").filter(
-    (r) => r.data.type === type && (!r.data.applies || r.data.applies === "全所" || r.data.applies === scope) && ["已生效", "历史版本"].includes(r.status) && r.data.effective <= day()
-  ).sort((a, b) => Number(!!scope && b.data.applies === scope) - Number(!!scope && a.data.applies === scope) || Number(b.data.version) - Number(a.data.version))[0]?.data.value ?? defaultValue;
+  var rule = (s, type, defaultValue = "", scope = "") => {
+    const legacyScope = type === "文书模板" ? { "会见函": "刑事会见函", "案件公函": "代理公函" }[scope] : void 0;
+    const priority = (applies) => applies && applies === scope ? 2 : legacyScope && applies === legacyScope ? 1 : 0;
+    return of(s, "rules").filter(
+      (r) => r.data.type === type && (!r.data.applies || r.data.applies === "全所" || priority(r.data.applies) > 0) && ["已生效", "历史版本"].includes(r.status) && r.data.effective <= day()
+    ).sort((a, b) => priority(b.data.applies) - priority(a.data.applies) || Number(b.data.version) - Number(a.data.version))[0]?.data.value ?? defaultValue;
+  };
   var archiveSuggestions = {
     民事: ["诉辩文书", "证据材料", "庭审笔录", "裁判文书"],
     刑事: ["会见笔录", "阅卷笔录", "辩护意见", "裁判文书"],
@@ -638,15 +952,52 @@ var Workspace = (() => {
     非诉: ["工作底稿", "审查意见", "交付成果"],
     顾问: ["服务记录", "咨询意见", "年度服务报告"]
   };
+  function configured(s, type, scope = "") {
+    const value = rule(s, type, "", scope).trim();
+    check(value, "请先在系统设置的业务规则与模板中发布「" + type + "」");
+    return value;
+  }
+  function nextNumber(s, field, prefix, suffix = "", width = 4) {
+    let max = 0;
+    for (const r of s.rows) {
+      const text = r.data[field] || (field === "letterNo" ? r.data.issuedNo : "") || "";
+      if (!text.startsWith(prefix) || !text.endsWith(suffix)) continue;
+      const n = text.slice(prefix.length, text.length - suffix.length);
+      if (/^\d{1,12}$/.test(n)) max = Math.max(max, Number(n));
+    }
+    return prefix + String(max + 1).padStart(width, "0") + suffix;
+  }
+  function archiveNumber(s) {
+    return nextNumber(s, "archiveNo", configured(s, "档号") + "-" + day().slice(0, 4) + "-");
+  }
+  var intakeCodes = { 民事: "民代", 刑事: "刑代", 行政: "行代" };
+  function assignDemoIntakeNumber(s, r) {
+    const code = intakeCodes[r.data.type];
+    delete r.data.intakeNo;
+    if (!code) return;
+    const prefix = "（" + r.date.slice(0, 4) + "）鄂三立律" + code + "字第";
+    const counters = s.intakeSerials ||= {};
+    let n = counters[prefix] || 0;
+    const taken = new Set(s.rows.filter((x) => x.kind === "intake").flatMap((x) => [x.data.intakeNo, x.data.caseNo]));
+    do {
+      r.data.intakeNo = prefix + String(++n).padStart(3, "0") + "号";
+    } while (taken.has(r.data.intakeNo));
+    counters[prefix] = n;
+  }
+  function archiveCompletionDay(r) {
+    if (r.data.archivedDay) return r.data.archivedDay;
+    const completed = [...r.history].reverse().find((h) => h.action === "财务完结归档" || h.action === "归档验收" || !r.data.archiveSettlement && h.action === "通过");
+    return completed?.at.slice(0, 10) || r.date;
+  }
   function archiveRequired(s, caseId, request) {
     const legacy = request && ["审批中", "流转中", "已归档"].includes(request.status);
-    const configured = request?.data.requiredMaterials ?? rule(
+    const configured2 = request?.data.requiredMaterials ?? rule(
       s,
       "归档材料",
       "委托合同、办结报告",
       legacy ? "" : get(s, caseId)?.data.type
     );
-    return [...new Set(configured.split(/[、，,\n]/).map((name2) => name2.trim()).filter(Boolean))];
+    return [...new Set(configured2.split(/[、，,\n]/).map((name2) => name2.trim()).filter(Boolean))];
   }
   function archiveCategories(s, caseId, request) {
     const required2 = archiveRequired(s, caseId, request);
@@ -686,15 +1037,20 @@ var Workspace = (() => {
     return primary.length ? primary : people.filter((p) => rolesOf(s, p).some((r) => r.id === f.fallback));
   }
   function managesShares(s, p, team2) {
-    return !!team2 && has(p.data.teams, team2) && (rolesOf(s, p).some((r) => ["finance", "director", "lead"].includes(r.id)) || get(s, team2)?.data.leader === p.id);
+    if (team2 && !has(p.data.teams, team2)) return false;
+    const roles = rolesOf(s, p).filter((r) => has(r.data.menus, "shares"));
+    if (roles.some((r) => ["finance", "director"].includes(r.id) && (r.data.scope === "全所" || !!team2 && r.data.scope === "所在团队") && has(r.data.actions, "编辑") && (JSON.parse(r.data.pageOps || "{}").shares?.includes("编辑") ?? true))) return true;
+    return !!team2 && (roles.some((r) => r.id === "lead" && r.data.scope !== "本人") || get(s, team2)?.data.leader === p.id);
   }
-  function canSee(s, p, r) {
+  function canSee(s, p, r, action, page) {
     if (p.status !== "启用" || r.status === "已删除") return false;
-    if (r.kind === "shares") return has(p.data.teams, r.team) && (r.data.beneficiary === p.id || managesShares(s, p, r.team));
+    if (privateDraft(r) && r.owner !== p.id) return false;
+    if (r.kind === "shares") return !action && r.data.beneficiary === p.id || managesShares(s, p, r.team);
+    const scopeKey = page || (r.kind === "intake" && r.data.caseNo ? "cases" : r.kind === "cashDeposits" ? "deposits" : r.kind);
     if (r.kind === "projects" || r.data.projectId) {
       const project = r.kind === "projects" ? r : get(s, r.data.projectId);
       if (project?.kind !== "projects" || project.status === "已删除") return false;
-      const scope = access(s, p), member3 = project.owner === p.id || project.data.lead === p.id || project.data.reviewer === p.id || has(project.data.members, p.id);
+      const scope = pageScope(s, p, r.kind.startsWith("project") ? "projects" : scopeKey, action), member3 = project.owner === p.id || project.data.lead === p.id || project.data.reviewer === p.id || has(project.data.members, p.id);
       if (["contracts", "expenses", "invoices"].includes(r.kind) && project.caseId) {
         const c2 = get(s, project.caseId);
         if (!c2 || !canSee(s, p, c2)) return false;
@@ -703,14 +1059,20 @@ var Workspace = (() => {
       return member3 || scope.all || scope.team && has(p.data.teams, project.team);
     }
     if (r.kind === "notices")
-      return r.owner === p.id || r.status === "已发布" && (!r.data.recipients || has(r.data.recipients, p.id));
-    if (r.kind === "calendar") return r.owner === p.id || r.data.person === p.id || access(s, p).all;
+      return r.owner === p.id || r.status === "已发布" && (!r.data.audience && !r.data.recipients || has(r.data.recipients, p.id));
+    if (r.kind === "calendar") return r.owner === p.id || r.data.person === p.id || pageScope(s, p, "calendar", action).all;
     if (["people", "departments", "roles", "flows", "rules", "library"].includes(r.kind)) return true;
-    if (r.kind === "checks") return r.owner === p.id || access(s, p).ops.has("审批");
+    if (r.kind === "checks") {
+      if (r.owner === p.id) return true;
+      const source = get(s, r.data.source);
+      if (source?.kind === "intake" && (privateDraft(source) || source.status === "已删除" || source.data.secret === "密案" && !canSee(s, p, source))) return false;
+      const scope = pageScope(s, p, "conflicts", "审批");
+      return scope.all || scope.team && !!r.team && has(p.data.teams, r.team);
+    }
     if (r.kind === "tasks")
-      return r.owner === p.id || candidates(s, r).some((x) => x.id === p.id) || r.history.some((h) => h.actor ? h.actor === p.id : h.by === p.title);
+      return r.owner === p.id || r.status === "审批中" && candidates(s, r).some((x) => x.id === p.id) || r.history.some((h) => h.actor === p.id);
     if (r.kind === "events") return has(r.data.recipients, p.id);
-    const c = r.kind === "intake" ? r : get(s, r.caseId), a = access(s, p);
+    const c = r.kind === "intake" ? r : get(s, r.caseId), a = pageScope(s, p, scopeKey, action);
     const member2 = c && (c.owner === p.id || c.data.lawyer === p.id || has(c.data.assistants, p.id));
     if (c?.data.secret === "密案" && !member2) return false;
     return !!member2 || r.owner === p.id || a.all || a.team && has(p.data.teams, r.team);
@@ -748,7 +1110,8 @@ var Workspace = (() => {
     history(r, p, "确认客户关联", entry.name + " · " + target.id);
   }
   function issues(s, c) {
-    const matches = reviewEvidence(examineConflicts(s, c));
+    if (!needsConflictCheck(c)) return [];
+    const matches = reviewEvidence(examineConflicts(s, conflictProbe(s, c)));
     if (!matches.length && c.data.conflictFlag === "需复核") matches.push("受限主体匹配，须记录复核意见");
     return matches;
   }
@@ -785,15 +1148,24 @@ var Workspace = (() => {
   function history(r, p, action, note = "", snapshot) {
     r.history.push({ at: stamp(), actor: p.id, by: p.title, action, note, snapshot });
   }
+  var commandIds = /* @__PURE__ */ new WeakMap();
+  function beginCommand(s, id) {
+    commandIds.set(s, { id, next: 0 });
+  }
+  function recordSequence(s) {
+    const request = commandIds.get(s);
+    return request ? request.id + "-" + ++request.next : String(++s.serial);
+  }
   function insert(s, kind, title, status, p, data = {}, caseId = "", team2 = "", recordId) {
-    const id = recordId || kind.toUpperCase().slice(0, 4) + "-" + ++s.serial;
+    const id = recordId || kind.toUpperCase().slice(0, 4) + "-" + recordSequence(s);
     const r = {
       id,
       kind,
       title,
       status,
       owner: p.id,
-      team: team2 || get(s, caseId)?.team || list(p.data.teams)[0] || "",
+      // An empty case team means individual handling, even when the operator belongs to a team.
+      team: team2 || get(s, caseId)?.team || "",
       caseId,
       date: day(),
       data,
@@ -820,9 +1192,16 @@ var Workspace = (() => {
       (a) => a.data.exempt === "是" && a.data.start <= day() && a.data.end >= day() && partyLinks(c, "client").some((link) => link.id === a.data.client || !link.id && list(a.data.subs).includes(link.name))
     );
   }
+  function depositState(s, id, fund = "公函押金") {
+    const m = caseMoney(s, id, "", "9999", fund);
+    if (m.held > 0 && m.balance === 0) return "已退";
+    if (fund === "公函押金" && !rule(s, "首函押金") && !exempt(s, id)) return "未配置";
+    if (m.balance > 0 && (fund !== "公函押金" || m.balance >= cents(rule(s, "首函押金")))) return "已交";
+    return fund === "公函押金" && (exempt(s, id) || cents(rule(s, "首函押金")) === 0) ? "免交" : "未交";
+  }
   function firstLetter(s, r) {
     return of(s, "letters").find(
-      (x) => x.id !== r.id && !["调查专用证明", "介绍信"].includes(x.data.type) && x.status !== "已作废" && x.data.issuedNo && (x.caseId && x.caseId === r.caseId || x.data.oldNo && x.data.oldNo === r.data.oldNo)
+      (x) => x.id !== r.id && !["调查专用证明", "介绍信"].includes(x.data.type) && x.status !== "已作废" && x.data.issuedNo && (r.caseId ? x.caseId === r.caseId : !x.caseId && x.data.oldNo && x.data.oldNo === r.data.oldNo)
     );
   }
   function postingFromImport(s, p, r) {
@@ -836,14 +1215,13 @@ var Workspace = (() => {
       案件: ["intake", "办理中"],
       合同: ["contracts", "履行中"],
       公函: ["letters", "已签发"],
-      档案: ["archives", "已归档"]
+      档案: ["archives", "已归档"],
+      用印: ["seals", "已签发"]
     };
     const [kind, status] = keys[d.type] || [];
     check(kind, "未知的补录类别");
     check(
-      !of(s, kind).some(
-        (x) => [x.data.oldNo, x.data.caseNo, x.data.issuedNo, x.data.archiveNo].includes(d.oldNo)
-      ),
+      !s.rows.some((x) => x.kind === kind && (kind === "intake" && x.data.intakeNo === d.oldNo || x.status !== "已删除" && [x.data.oldNo, x.data.caseNo, x.data.issuedNo, x.data.archiveNo].includes(d.oldNo))),
       "编号已出现在业务台账"
     );
     if (kind === "contracts") requireCase(s, r);
@@ -851,22 +1229,24 @@ var Workspace = (() => {
       oldNo: d.oldNo,
       importId: r.id,
       note: d.note || "历史台账确认",
-      type: d.caseType || "民事",
+      type: d.caseType || get(s, caseId)?.data.type || "民事",
       client: d.client || "历史主体待完善",
       amount: d.amount || "0"
     };
     if (kind === "intake")
       Object.assign(data, {
         caseNo: d.oldNo,
-        lawyer: p.id,
-        approved: dateText,
-        secret: "普通",
+        opponent: d.opponent || "",
+        lawyer: d.lawyer || p.id,
+        approved: d.originalDate || dateText,
+        secret: d.secret || "普通",
         feeType: "固定收费"
       });
     if (kind === "contracts")
       Object.assign(data, { due: dateText, installment: "历史期初", feeType: "固定收费" });
     if (kind === "letters")
       Object.assign(data, { type: "代理公函", issuedNo: d.oldNo, issuedDay: dateText, path: "历史案件" });
+    if (kind === "seals") Object.assign(data, { type: "线下用印", issuedNo: d.oldNo, issuedDay: d.originalDate || dateText, recipient: d.recipient || "", sealMode: "线下用印" });
     if (kind === "archives")
       Object.assign(data, {
         archiveNo: d.oldNo,
@@ -874,7 +1254,8 @@ var Workspace = (() => {
         checklist: "历史纸卷",
         frozen: "[]"
       });
-    const posted = insert(s, kind, r.title, status, p, data, kind === "intake" ? "" : caseId, r.team);
+    const posted = insert(s, kind, r.title, kind === "intake" && d.caseState ? d.caseState : status, p, data, kind === "intake" ? "" : caseId, r.team);
+    if (kind === "intake" && d.originalDate) posted.date = d.originalDate;
     r.data.posted = posted.id;
     history(posted, p, "历史补录", r.id);
   }
@@ -935,12 +1316,18 @@ var Workspace = (() => {
     } else if (["contracts", "closing", "files", "archives", "deposits", "loans"].includes(r.kind))
       requireCase(s, r);
     if (r.kind === "closing") {
+      check(!of(s, "closing").some((x) => x.id !== r.id && x.caseId === r.caseId && ["审批中", "流转中"].includes(x.status)), "本案已有解除申请正在办理");
+      if (["解除委托", "其他特殊原因"].includes(d.type)) check(list(d.materials).length, d.type === "解除委托" ? "请上传已签署的解除合同" : "请上传特殊办结证明材料");
       check(requireCase(s, r).status === "办理中", "只有办理中案件可以结案");
-      if (d.type === "解除委托") check(get(s, d.contract)?.caseId === r.caseId, "请选择本案原合同");
+      if (d.type === "解除委托" && d.contract) check(get(s, d.contract)?.caseId === r.caseId, "请选择本案原合同");
     }
     if (r.kind === "files") {
       check(d.carrier === "纸质" || d.materials, "请选择卷宗文件");
       check(d.carrier === "电子" || d.location, "请填写纸卷位置");
+    }
+    if (r.kind === "rules" && d.type === "办案计算") {
+      check(calculatorNames.includes(d.applies) && ["启用", "暂停"].includes(d.value) && d.basis?.trim(), "请选择工具、使用状态并填写核对依据");
+      calculationParameters(d.applies, d.parameters);
     }
     if (r.kind === "rules" && d.type === "风险代理准入")
       check(["允许", "禁止"].includes(d.value), "风险代理准入规则内容请选择允许或禁止");
@@ -1007,15 +1394,33 @@ var Workspace = (() => {
     return ["草稿", "待补正", "已撤回", "待提交", "已记录"].includes(r.status);
   }
   function save(s, p, kind, values, id = "", recordId) {
+    check(kind !== "deposits" || !!id, "退押请在归档流程由财务办理");
+    if (kind === "receipts") check(isFinance(s, p), "请由财务登记或修改到账");
     check(kind !== "shares", "请从已核销的律师费创建创收分配");
     check(allowed(s, p, kind, "编辑"), "当前身份没有此页面的编辑权限");
     if (["people", "departments", "roles", "flows", "rules", "imports"].includes(kind))
       check(allowed(s, p, kind, "配置"), "需要系统配置权限");
     const old = id ? get(s, id) : void 0;
     if (old) {
-      check(old.kind === kind && canSee(s, p, old) && editable(old), "该记录当前不可编辑");
+      check(old.kind === kind && canSee(s, p, old, "编辑") && editable(old), "该记录当前不可编辑");
+      if (kind === "office") {
+        if (old.status === "已记录" && values.type !== "工作日志") throw Error("已记录的日志不能改为审批事项");
+        if (values.type === "工作日志" && (["待补正", "已撤回"].includes(old.status) || of(s, "tasks").some((t2) => t2.data.source === old.id)))
+          throw Error("已发起审批的事项不能改为工作日志");
+      }
+      if (kind === "opinions") check(old.owner === p.id, "只能修改本人的合同审查意见书");
     }
     const v = { ...values }, title = (v.title || label(s, v.caseId) + " · " + specs[kind].noun).trim(), team2 = v.team, caseId = v.caseId;
+    if (kind === "intake") {
+      delete v.intakeNo;
+      const previous = intakeFiles(old?.data || {});
+      const contracts = list(v.contractFiles ?? previous.contractFiles);
+      const others = list(v.otherFiles ?? previous.otherFiles);
+      check(!contracts.some((file) => others.includes(file)), "同一附件不能同时作为合同和其他附件");
+      v.contractFiles = join(contracts);
+      v.otherFiles = join(others);
+      v.materials = join([...contracts, ...others]);
+    }
     if (kind === "intake") for (const role of ["client", "opponent"]) {
       if (!(role in v)) continue;
       const links = resolveParties(s, p, v[role], old ? partyLinks(old, role) : []);
@@ -1038,13 +1443,15 @@ var Workspace = (() => {
       services: "已记录",
       contracts: "履行中",
       receipts: "待认领",
-      closing: "已办结",
+      closing: v.type === "解除委托" ? "草稿" : "已办结",
       shares: "待付款",
       files: "已入卷",
       library: "有效",
       imports: "待核实"
     };
     const r = old || insert(s, kind, title, defaults[kind] || "草稿", p, {}, caseId, team2, recordId);
+    if (old && kind === "closing") check(isTermination(old) && v.type === "解除委托" && old.owner === p.id, "解除申请只能由申请人补正，不可改为直接结案");
+    const previousCaseId = r.caseId;
     const before = { ...r.data, title: r.title, status: r.status };
     if (old && kind === "contracts") {
       const allocated = of(s, "receipts").flatMap(allocations).filter((a) => a.contract === old.id);
@@ -1059,10 +1466,31 @@ var Workspace = (() => {
       delete old.data.directoryCategories;
     }
     r.title = title;
-    r.team = team2 || get(s, caseId)?.team || r.team;
+    r.team = specs[kind]?.fields.some((f) => f.key === "team") ? team2 ?? old?.team ?? "" : get(s, caseId)?.team ?? r.team;
     r.caseId = caseId || "";
     r.data = { ...r.data, ...v };
+    if (kind === "letters") prepareLetter(s, get(s, r.caseId), r.data);
+    if (kind === "intake" && !r.data.caseNo && (before.type !== r.data.type || !r.data.intakeNo)) {
+      delete r.data.intakeNo;
+      if (!liveIntakeStores.has(s)) assignDemoIntakeNumber(s, r);
+    }
     if (kind === "deposits") r.data.depositType ||= "公函押金";
+    if (kind === "receipts" || kind === "invoices") {
+      const other = get(s, r.data.otherMatter);
+      if (r.data.otherMatter) check(other && ["advisers", "projects"].includes(other.kind) && canSee(s, p, other) && access(s, p).menus.has(other.kind), "请选择有权查看的项目或顾问合同");
+      const linkedContract = get(s, r.data.contract);
+      if (r.data.contract) check(linkedContract?.kind === "contracts" && canSee(s, p, linkedContract), "请选择有权查看的合同期次");
+      if (other && linkedContract) check(linkedContract.data.projectId === other.id || linkedContract.data.adviserId === other.id, "所选事项与合同期次不一致");
+      const reference = linkedContract || other;
+      if (reference) {
+        check(!r.caseId || r.caseId === reference.caseId, "所选事项与案件不一致");
+        r.caseId = reference.caseId;
+        r.team = reference.team;
+      }
+      if (r.caseId) requireCase(s, r);
+      if (kind === "invoices") check(r.caseId || reference, "开票必须关联案件、合同期次、项目或顾问合同");
+      if (kind === "receipts" && old && allocations(old).length) check(r.caseId === previousCaseId && (r.data.contract || "") === (before.contract || "") && (r.data.otherMatter || "") === (before.otherMatter || ""), "已核销款项不能改关联事项");
+    }
     if (kind === "invoices") {
       const contract = get(s, r.data.contract);
       if (contract?.kind === "contracts") {
@@ -1070,11 +1498,11 @@ var Workspace = (() => {
         r.team = contract.team;
         if (contract.data.projectId) r.data.projectId = contract.data.projectId;
         else delete r.data.projectId;
-      } else delete r.data.projectId;
+      } else if (get(s, r.data.otherMatter)?.kind === "projects") r.data.projectId = r.data.otherMatter;
+      else delete r.data.projectId;
     }
     if (v.status) r.status = v.status;
     if (kind === "office") {
-      if (old?.status === "已记录" && v.type !== "工作日志") throw Error("已记录的日志不能改为审批事项");
       if (v.type === "工作日志") r.status = "已记录";
       if (v.type === "请假") Object.assign(r.data, leaveDetails(r.data));
       else delete r.data.leaveDuration;
@@ -1082,7 +1510,7 @@ var Workspace = (() => {
     }
     if (kind === "calendar" && r.data.person) signal(s, r, p, "日程安排 · " + r.title, [r.data.person]);
     if (kind === "files") {
-      check(get(s, r.caseId)?.status !== "已归档", "已归档目录已冻结");
+      check(get(s, r.caseId)?.status !== "已归档" && !of(s, "archives").some((a) => a.caseId === r.caseId && a.status === "待财务完结"), "已验收的目录已冻结");
       r.data.version = String(Number(r.data.version || 0) + 1);
     }
     if (["flows", "rules"].includes(kind) && old && ["已发布", "已生效"].includes(r.status)) {
@@ -1110,14 +1538,20 @@ var Workspace = (() => {
         list(r.data.menus).some((key) => pages[key]),
         "请至少选择一个可访问页面"
       );
-    if (kind === "closing") {
-      const c = requireCase(s, r);
-      c.status = "待归档";
-      history(c, p, r.data.type, r.data.result);
-    }
+    if (kind === "closing" && !isTermination(r)) finishClosing(s, r, p);
     history(r, p, old ? "修改" : "保存", old ? "更新表单" : "", old ? before : void 0);
     if (old) r.history[r.history.length - 1].after = { ...r.data, title: r.title, status: r.status };
     return r;
+  }
+  function finishClosing(s, r, p) {
+    const c = requireCase(s, r);
+    check(c.status === "办理中", "该案件已办结");
+    c.status = "待归档";
+    r.status = "已办结";
+    const draft = of(s, "archives").find((a) => a.caseId === c.id && a.status === "草稿" && a.owner === r.owner) || insert(s, "archives", c.title + " · 归档申请", "草稿", get(s, r.owner), { handover: r.owner, checklist: join(archiveRequired(s, c.id)) }, c.id, c.team);
+    draft.data.closingId = r.id;
+    r.data.archiveId = draft.id;
+    history(c, p, r.data.type, r.data.result);
   }
   function unusedRole(s, r) {
     const ref = of(s, "flows").find(
@@ -1131,11 +1565,17 @@ var Workspace = (() => {
     check(!ref, "发布中的流程「" + ref?.title + "」引用此角色，请先更换");
   }
   function mayRemove(s, p, r) {
+    if (processNames[r.kind] || r.kind === "applications") {
+      if (r.owner !== p.id || r.status !== "草稿" || r.data.projectId || of(s, "tasks").some((t2) => t2.data.source === r.id) || r.history.some((h) => h.action === "提交审批")) return false;
+    }
+    if (["shares", "cashDeposits"].includes(r.kind) && r.status !== "待付款") return false;
+    if (r.kind === "roles" && r.id === opinionRole) return false;
+    if (r.kind === "opinions" && (r.owner !== p.id || r.status === "已签发")) return false;
     if (r.kind === "applications" || r.kind === "checks") {
       const page = r.kind === "applications" ? "launch" : "conflicts";
-      return canSee(s, p, r) && allowed(s, p, page, "编辑") && (r.owner === p.id || r.kind === "checks" && access(s, p).all);
+      return canSee(s, p, r) && allowed(s, p, page, "编辑") && (r.owner === p.id || r.kind === "checks" && pageScope(s, p, page, "编辑").all);
     }
-    return Object.hasOwn(specs, r.kind) && canSee(s, p, r) && allowed(s, p, r.kind, "编辑") && (!["roles", "departments", "people", "flows", "rules", "imports"].includes(r.kind) || allowed(s, p, r.kind, "配置")) && (r.kind !== "shares" || r.status === "待付款" && managesShares(s, p, r.team)) && (r.kind !== "notices" || r.owner === p.id || access(s, p).all);
+    return Object.hasOwn(specs, r.kind) && canSee(s, p, r, "编辑") && allowed(s, p, r.kind, "编辑") && (!["roles", "departments", "people", "flows", "rules", "imports"].includes(r.kind) || allowed(s, p, r.kind, "配置")) && (r.kind !== "shares" || r.status === "待付款" && managesShares(s, p, r.team)) && (r.kind !== "notices" || r.owner === p.id || pageScope(s, p, "notices", "编辑").all);
   }
   function markDeleted(r, p) {
     const before = { status: r.status };
@@ -1161,6 +1601,7 @@ var Workspace = (() => {
       "申请正在审批，请先撤回或结束审批后再删除"
     );
     if (["deposits", "shares"].includes(r.kind)) check(!["已退款", "已付款", "付款待核"].includes(r.status), "已付款或待核款项须先核实付款记录");
+    if (r.kind === "archives") check(!["待行政交接", "待档案核验", "待财务完结", "已归档"].includes(r.status), "已进入验收或已归档的记录不能删除");
     if (r.kind === "files") check(r.status !== "已冻结", "卷宗材料已归档冻结");
     if (r.kind === "receipts") check(!allocations(r).length, "到账已核销分摊，不能单独删除");
     if (r.kind === "contracts") check(!of(s, "receipts").some((x) => allocations(x).some((a) => a.contract === r.id)), "此合同已有到账核销记录");
@@ -1208,10 +1649,11 @@ var Workspace = (() => {
     t2.data.approvalActions = JSON.stringify(actions2);
   }
   function submit(s, p, r) {
-    check(allowed(s, p, r.kind === "office" && r.data.projectId ? "projects" : r.kind, "编辑") && canSee(s, p, r), "没有提交资格");
-    check(["草稿", "待补正", "已撤回"].includes(r.status), "该单据已提交");
+    check(allowed(s, p, r.kind === "office" && r.data.projectId ? "projects" : r.kind, "编辑") && canSee(s, p, r, "编辑"), "没有提交资格");
+    check(resumableStatus(r.status), "该单据已提交");
     const d = r.data;
     if (r.kind === "intake") {
+      if (r.team) check(assignableTeams(s, p).some((t3) => t3.id === r.team), "团队超出当前授权范围，请改为个人办理或选择可用团队");
       check(d.type !== "刑事" || d.defendant && d.relationship, "请补齐被告人和家属关系");
       check(!["民事", "行政"].includes(d.type) || d.opponent, "请填写对方当事人");
       check(d.type !== "非诉" || d.serviceTerm, "请填写非诉服务期间");
@@ -1236,65 +1678,121 @@ var Workspace = (() => {
         const days = Math.abs(Date.parse(d.signed) - Date.parse(d.interview)) / 864e5;
         check(days <= tolerance, "笔录日期与合同签订日期相差不能超过 " + tolerance + " 天");
       }
+      Object.assign(d, intakeFiles(d));
       const missingMaterial = intakeMaterialRequirement(d);
       if (missingMaterial) throw Error(missingMaterial);
+      const missing = missingIntakeDetails(d);
+      if (missing.length) throw Error("请补齐" + missing.map((f2) => "「" + f2.label + "」").join("、"));
+      d.conflictFlag = reviewEvidence(examineConflicts(s, r)).length ? "需复核" : "未命中";
+      d.conflictCheckedAt = stamp();
     }
-    if (r.kind === "intake")
-      check(
-        d.subject && d.client && d.lawyer && r.team && d.feeBasis && d.applied && d.signed && d.interview,
-        "请补齐主体、承办团队、案由、收费依据与受案日期"
-      );
     if (r.kind === "deposits") {
+      check(r.status === "待补正", "新退押请在归档流程由财务办理");
       check(requireCase(s, r).status === "已归档", "案件归档后才能退押");
       check(cents(d.amount) <= caseMoney(s, r.caseId, "", "9999", d.depositType).available, "申请金额超过该类别的可退余额");
     }
+    if (r.kind === "closing") {
+      check(isTermination(r) && r.owner === p.id, "只能提交自己的解除委托申请");
+      check(requireCase(s, r).status === "办理中" && list(d.materials).length, "请选择办理中案件并上传已签署的解除合同");
+      check(!of(s, "closing").some((x) => x !== r && x.id !== r.id && x.caseId === r.caseId && ["审批中", "流转中"].includes(x.status)), "本案已有解除申请正在办理");
+      clearSettlement(d);
+      d.postedFee = amountOf(caseMoney(s, r.caseId).fee);
+      d.closingChecklist = join(archiveRequired(s, r.caseId));
+    }
     if (r.kind === "letters") {
+      if (r.caseId) check(requireCase(s, r).status === "办理中", "已办结或归档的案件不能继续开函");
       if (d.path === "已登记案件") requireCase(s, r);
       else check(d.oldNo && d.proof, "请补充旧案号或临时号以及依据");
       if (d.path === "刑事临时事项") {
-        check(d.type === "刑事会见函", "临时事项仅适用刑事会见函");
+        check(["会见函", "刑事会见函"].includes(d.type), "临时事项仅适用刑事会见函");
         check(
           !of(s, "letters").some(
-            (x) => x.id !== r.id && x.data.type === "刑事会见函" && (x.data.oldNo === d.oldNo || x.data.party === d.party) && !["草稿", "已拒绝", "已作废", "已撤回"].includes(x.status)
+            (x) => x.id !== r.id && ["会见函", "刑事会见函"].includes(x.data.type) && (x.data.oldNo === d.oldNo || x.data.party === d.party) && !["草稿", "已拒绝", "已作废", "已撤回"].includes(x.status)
           ),
           "再次会见须关联已审批刑事案件"
         );
       }
-      if (d.type === "刑事会见函" && r.caseId)
+      if (["会见函", "刑事会见函"].includes(d.type) && r.caseId)
         check(requireCase(s, r).data.type === "刑事", "会见函须关联刑事案件");
+      const linked = get(s, r.caseId);
+      prepareLetter(s, linked, d);
+      confirmLetter(d, linked?.data.type);
     }
-    if (["letters", "seals"].includes(r.kind) && ["人口信息查询", "调查专用证明", "介绍信"].includes(d.type)) requireCase(s, r);
-    if (r.kind === "seals" && d.sealMode === "图片盖章") {
+    if (r.kind === "seals" && d.type === "人口信息查询") requireCase(s, r);
+    if (needsConflictCheck(r) && r.kind !== "intake") {
+      if (r.caseId) requireCase(s, r);
+      if (d.adviserId) {
+        const a = get(s, d.adviserId);
+        check(a && activeAdviser(a) && canSee(s, p, a) && access(s, p).menus.has("advisers"), "请选择可访问且在服务期内的顾问单位");
+      }
+      const probe = conflictProbe(s, r);
+      check(probe.data.client || probe.data.opponent || probe.data.defendant || probe.data.counterparty, "请填写参与利冲核查的主体");
+      d.conflictFlag = reviewEvidence(examineConflicts(s, probe)).length ? "需复核" : "未命中";
+      d.conflictCheckedAt = stamp();
+      delete d.conflictDecision;
+    }
+    if (r.kind === "letters" && d.documentMode === "上传原件") check(list(d.materials).length, "请上传函件原件");
+    if (["seals", "letters"].includes(r.kind) && d.sealMode === "图片盖章" && !(r.kind === "letters" && d.letterBody)) {
       const originals = list(d.materials);
       check(originals.length === 1 && /\.(docx|pdf)$/i.test(originals[0].split("~")[0]), "图片盖章请提交一份 PDF 或 DOCX 合同原件");
     }
     if (r.kind === "invoices") {
+      check(r.caseId || get(s, d.contract)?.kind === "contracts" || ["advisers", "projects"].includes(get(s, d.otherMatter)?.kind || ""), "开票必须关联有效事项");
       const c = get(s, r.caseId);
       if (c && (c.data.client !== d.buyer || caseMoney(s, c.id).fee !== cents(d.amount)))
         check(d.reason, "请说明抬头或金额差异／提前开票依据");
     }
     if (r.kind === "archives") {
       check(requireCase(s, r).status === "待归档", "请先办理结案并确认待归档");
+      d.archiveSettlement = "1";
+      delete d.paperReceivedBy;
       d.requiredMaterials = join(archiveRequired(s, r.caseId, r));
       d.directoryCategories = join(archiveCategories(s, r.caseId, r));
       check(
-        !of(s, "archives").some((x) => x.id !== r.id && x.caseId === r.caseId && ["流转中", "审批中"].includes(x.status)),
+        !of(s, "archives").some((x) => x.id !== r.id && x.caseId === r.caseId && ["流转中", "审批中", "待行政交接", "待档案核验", "待财务完结"].includes(x.status)),
         "该案件已有进行中的归档验收"
       );
     }
     if (r.kind === "loans") check(requireCase(s, r).status === "已归档", "请选择已归档案件");
+    if (r.kind === "opinions") {
+      check(r.owner === p.id, "只能提交本人的合同审查意见书");
+      check(list(d.materials).length === 1 && opinionFile.test(d.materials.split("~")[0]), "请上传一份 PDF、DOC 或 DOCX 意见书");
+      const position = readPosition(d.placement, d.materials);
+      check(position, "请预览意见书并确认盖章位置");
+      d.placement = JSON.stringify(position);
+    }
     const f = of(s, "flows").filter(
       (x) => x.status === "已发布" && x.data.process === processNames[r.kind] && (!x.data.teams || has(x.data.teams, r.team))
     ).sort(
       (a, b) => Number(!!b.data.teams) - Number(!!a.data.teams) || Number(b.data.version) - Number(a.data.version)
     )[0];
-    const prior = of(s, "tasks").find((t3) => t3.data.source === r.id && ["待补正", "草稿"].includes(t3.status));
+    const prior = resumableTask(s, r);
     const isProjectApproval = r.kind === "office" && !!d.projectId;
     const process = isProjectApproval && liveIntakeStores.has(s) ? "项目审批" : processNames[r.kind];
-    const routed = r.kind === "intake" || s.flowRoutes?.some((route) => route.business === process && (route.team === r.team || !route.team && (isProjectApproval || !f?.data.teams)));
-    if (isProjectApproval && liveIntakeStores.has(s)) check(routed, "请在流程配置中发布适用于本团队的项目审批流程");
+    const routes = s.flowRoutes?.filter((route) => route.business === process);
+    const routed = routes?.find((route) => route.team === r.team) || routes?.find((route) => !route.team);
+    if (r.kind === "letters") {
+      const priorLetter = firstLetter(s, r);
+      const due = r.caseId ? charge(s, r) : 0;
+      const balance = r.caseId ? caseMoney(s, r.caseId).available : 0;
+      d.letterStage = priorLetter ? "续函" : r.caseId ? "首函" : "特殊开函";
+      d.letterDeposit = !due ? "免交" : balance >= due ? "已交" : "待核押";
+      d.depositDue = amountOf(due);
+      d.verifiedDeposit = amountOf(balance);
+      delete d.depositCheckedBy;
+      if (liveIntakeStores.has(s) && depositPending(r))
+        check(routed?.depositBranch, "首函押金尚未核清，请财务登记收押，或启用带押金核验分支的开函流程");
+    }
+    if (isProjectApproval && liveIntakeStores.has(s)) check(routed, "项目已保存为待立项草稿。管理员发布适用于本团队的项目审批流程后即可提交。");
+    if (r.kind === "opinions" && !prior && liveIntakeStores.has(s))
+      check(routed, "请先在流程配置发布适用于本团队的合同审查意见书流程。");
+    if (liveIntakeStores.has(s) && !prior)
+      check(routed, "请先在流程配置发布「" + process + "」的" + (r.team ? "适用" : "全所") + "流程，当前申请可先保存为草稿");
+    const taskCase = r.kind === "intake" ? r.id : r.caseId;
     if (liveIntakeStores.has(s) && (prior ? prior.data.engine === "flowable" : routed)) {
-      const t3 = prior || insert(s, "tasks", r.title, "草稿", p, {}, r.kind === "intake" ? r.id : r.caseId, r.team);
+      const t3 = prior || insert(s, "tasks", r.title, "草稿", p, {}, taskCase, r.team);
+      if (prior && prior.team !== r.team) t3.data.engineReroute = "1";
+      Object.assign(t3, { title: r.title, caseId: taskCase, team: r.team });
       const snapshot = { ...d, title: r.title };
       if (r.kind === "intake") delete snapshot.applicationForm;
       Object.assign(t3.data, {
@@ -1302,30 +1800,39 @@ var Workspace = (() => {
         source: r.id,
         process,
         due: day(2),
+        pendingVerification: "",
         snapshot: JSON.stringify(snapshot),
         formMaterials: d.formMaterials || "",
-        casePrefix: rule(s, "案号", "明律")
+        casePrefix: r.kind === "intake" && !intakeCodes[d.type] ? prior?.data.casePrefix || configured(s, "案号") : "",
+        archivePrefix: r.kind === "archives" ? prior?.data.archivePrefix || configured(s, "档号") : ""
       });
       if (snapshot.applicationForm) t3.data.releaseId = JSON.parse(snapshot.applicationForm).definition.releaseId;
       requestIntake(t3, r, "提交");
       return;
     }
-    check(f, "请先发布对应的流程模板");
-    const t2 = prior || insert(s, "tasks", r.title, "审批中", p, {}, r.kind === "intake" ? r.id : r.caseId, r.team);
-    const config = prior ? plan(prior) : f.data;
+    check(f || isTermination(r) || r.kind === "opinions" && prior, "请先发布对应的流程模板");
+    const t2 = prior || insert(s, "tasks", r.title, "审批中", p, {}, taskCase, r.team);
+    Object.assign(t2, { title: r.title, caseId: taskCase, team: r.team });
+    const config = isTermination(r) ? { reviewer: "finance", nextRole: "director", process: "解除合同", mode: "任一人通过" } : prior ? plan(prior) : f.data;
+    const steps = stages(config, d.amount);
+    if (depositPending(r)) steps.unshift({ name: "财务核验首函押金", role: "finance" });
+    if (isTermination(r)) {
+      steps[0].name = "财务核对收退款";
+      steps[1].name = "解除合同终审";
+    }
     t2.data = {
       ...t2.data,
       source: r.id,
       process: processNames[r.kind],
-      currentRole: config.reviewer,
-      flowId: prior?.data.flowId || f.id,
+      currentRole: steps[0].role,
+      flowId: prior?.data.flowId || f?.id || "",
       version: config.version,
       plan: JSON.stringify(config),
-      stagePlan: JSON.stringify(stages(config, d.amount)),
+      stagePlan: JSON.stringify(steps),
       assignee: "",
       signedBy: "",
       step: "0",
-      node: r.kind === "intake" ? "利益冲突复核" : processNames[r.kind] + "审核",
+      node: steps[0].name,
       snapshot: JSON.stringify({ ...d, title: r.title }),
       formMaterials: d.formMaterials || "",
       due: day(2)
@@ -1354,7 +1861,30 @@ var Workspace = (() => {
     const f = plan(t2), note = inputs.note?.trim() || "";
     check(action === "通过" || note, "请填写具体原因");
     check(action !== "退补" || f.returns !== "否", "该模板未开放退补");
-    if (action === "通过" && src.kind === "intake" && issues(s, src).length) {
+    if (action === "通过" && src.kind === "letters" && src.caseId) {
+      check(requireCase(s, src).status === "办理中", "案件已办结，不能继续开函");
+      check(caseMoney(s, src.caseId).available >= charge(s, src), "首函押金未核清，请先由财务登记收押或减免");
+    }
+    let verification;
+    if (action === "通过" && depositPending(src)) {
+      check(isFinance(s, p), "首函押金须由财务核验，请检查开函流程");
+      verification = { depositCheckedBy: p.id, letterDeposit: charge(s, src) ? "已交" : "免交", verifiedDeposit: amountOf(caseMoney(s, src.caseId).available) };
+    }
+    if (action === "通过" && isTermination(src)) {
+      check(requireCase(s, src).status === "办理中", "该案件已经办结");
+      const posted = caseMoney(s, src.caseId).fee;
+      if (financePending(src)) {
+        check(isFinance(s, p), "解除合同的首个审核节点须由财务核对");
+        verification = { ...financeReview(inputs, p.id, posted), postedFee: amountOf(posted) };
+      } else {
+        check(src.data.financeCheckedBy !== p.id, "财务核对与终审须由不同人员办理");
+        check(cents(src.data.postedFee) === posted, "本案收款已变化，请退补后重新核对");
+      }
+    }
+    if (t2.data.engine === "flowable") t2.data.pendingVerification = verification ? JSON.stringify(verification) : "";
+    else if (verification) Object.assign(src.data, verification);
+    const reviewConflict = needsConflictCheck(src) && issues(s, src).length > 0;
+    if (action === "通过" && reviewConflict) {
       check(inputs.disposition, "请选择人工复核处置结论");
       check(note, "请记录利冲处置依据");
       if (inputs.disposition === "确认冲突") throw Error("确认利冲时请退补或拒绝申请");
@@ -1362,7 +1892,8 @@ var Workspace = (() => {
         check(canOperate(s, p, "director"), "例外放行须由主任批准");
       if (t2.data.engine !== "flowable") src.data.conflictDecision = inputs.disposition + " · " + note;
     }
-    if (action === "通过" && src.kind === "archives") {
+    if (action === "通过" && src.kind === "archives" && src.data.archiveSettlement && canOperate(s, p, "admin") && inputs.paperReceived === "已接收") src.data.paperReceivedBy = p.id;
+    if (action === "通过" && src.kind === "archives" && !src.data.archiveSettlement) {
       const required2 = archiveRequired(s, src.caseId, src);
       const files = of(s, "files").filter((r) => r.caseId === src.caseId);
       check(
@@ -1372,14 +1903,23 @@ var Workspace = (() => {
         "请逐项核验归档清单，缺少材料时退补"
       );
     }
+    if (src.kind === "opinions" && action === "通过") {
+      const frozen = JSON.parse(t2.data.snapshot);
+      check(
+        src.status === "审批中" && frozen.materials === src.data.materials && frozen.placement === src.data.placement,
+        "意见书原件或位置已变更，请重新提交"
+      );
+    }
     if (t2.data.engine === "flowable") {
       if (src.kind === "archives" && action === "通过") {
+        t2.data.archiveAdmins = join(of(s, "people").filter((x) => x.status === "启用" && has(x.data.roles, "admin")).map((x) => x.id));
+        t2.data.archiveClerks = join(of(s, "people").filter((x) => x.status === "启用" && has(x.data.roles, "archivist")).map((x) => x.id));
         t2.data.refundNotice = caseMoney(s, src.caseId).available > 0 || caseMoney(s, src.caseId, "", "9999", "归档保证金").available > 0 ? join([
           get(s, src.caseId).owner,
           ...of(s, "people").filter((x) => has(x.data.roles, "finance")).map((x) => x.id)
         ]) : "";
       }
-      requestIntake(t2, src, action, note, inputs.disposition);
+      requestIntake(t2, src, action, note, reviewConflict ? inputs.disposition : "");
       return;
     }
     recordApprovalAction(t2, p, action, note);
@@ -1411,10 +1951,21 @@ var Workspace = (() => {
       return;
     }
     t2.status = "已通过";
+    if (src.kind === "opinions") {
+      src.data.issuedNo = nextNumber(s, "issuedNo", "审意〔" + day().slice(0, 4) + "〕", "号");
+      src.data.issuedDay = day();
+      src.data.reviewedBy = p.id;
+    }
+    if (src.kind === "letters" && src.data.letterBody) {
+      const series = src.data.letterFormat === civilLetter ? "民" : "刑";
+      src.data.letterDate = day();
+      src.data.letterNo = nextNumber(s, "letterNo", "鄂三立律" + series + "字（" + day().slice(0, 4) + "）第", "号", 3);
+    }
     src.status = {
       intake: "办理中",
       letters: "待签发",
       seals: "待签发",
+      opinions: "已签发",
       invoices: "待开票",
       deposits: "待付款",
       expenses: "待付款",
@@ -1422,27 +1973,33 @@ var Workspace = (() => {
       loans: "借阅中",
       office: "已通过"
     }[src.kind] || "已通过";
+    if (isTermination(src)) finishClosing(s, src, p);
     if (src.kind === "intake") {
-      src.data.caseNo = "（" + day().slice(0, 4) + "）" + rule(s, "案号", "明律") + "字第" + ++s.serial + "号";
+      src.data.caseNo = src.data.intakeNo || nextNumber(s, "caseNo", "（" + day().slice(0, 4) + "）" + configured(s, "案号") + "字第", "号");
       src.data.approved = day();
     }
-    if (src.kind === "archives") {
+    if (src.kind === "archives" && src.data.archiveSettlement) {
+      src.status = src.data.paperReceivedBy ? "待档案核验" : "待行政交接";
+      signal(s, src, p, src.status + " · " + src.title, of(s, "people").filter((x) => x.status === "启用" && has(x.data.roles, src.data.paperReceivedBy ? "archivist" : "admin")).map((x) => x.id));
+    } else if (src.kind === "archives") {
       const c = requireCase(s, src);
       c.status = "已归档";
-      src.data.archiveNo = "明档-" + ++s.serial;
+      src.data.archivedDay = day();
+      src.data.archiveNo = archiveNumber(s);
       src.data.frozen = JSON.stringify(
         of(s, "files").filter((x) => x.caseId === c.id).sort((a, b) => Number(a.data.order || 0) - Number(b.data.order || 0) || a.id.localeCompare(b.id)).map((x) => [x.title, x.data.version, x.data.category, x.id])
       );
       for (const file of of(s, "files").filter((x) => x.caseId === c.id)) file.status = "已冻结";
       history(c, p, "归档验收", src.data.archiveNo);
       if (caseMoney(s, c.id).available > 0 || caseMoney(s, c.id, "", "9999", "归档保证金").available > 0)
-        signal(s, c, p, "已归档，可申请退押", [
+        signal(s, c, p, "案件已归档，请由财务在押金登记表核对待退余额", [
           c.owner,
           ...of(s, "people").filter((x) => has(x.data.roles, "finance")).map((x) => x.id)
         ]);
     }
     signal(s, t2, p, src.status + " · " + src.title, [src.owner]);
   }
+  var isFinance = (s, p) => rolesOf(s, p).some((role) => role.id === "finance");
   function canOperate(s, p, role) {
     return rolesOf(s, p).some((r) => r.id === role || r.id === "director");
   }
@@ -1450,7 +2007,7 @@ var Workspace = (() => {
     return isExempt(s, get(s, id)) || of(s, "cashDeposits").some((x) => x.caseId === id && x.status === "已减免");
   }
   function charge(s, r) {
-    return ["调查专用证明", "介绍信"].includes(r.data.type) || firstLetter(s, r) || exempt(s, r.caseId) ? 0 : cents(rule(s, "首函押金", "500"));
+    return ["调查专用证明", "介绍信"].includes(r.data.type) || firstLetter(s, r) || exempt(s, r.caseId) ? 0 : cents(configured(s, "首函押金"));
   }
   function workflowAction(s, p, r, action, v = {}) {
     const a = access(s, p);
@@ -1480,9 +2037,12 @@ var Workspace = (() => {
       r.data.readers = join([...list(r.data.readers), p.id]);
       return;
     }
-    const operationPage = ["登记收押", "登记减免", "收取归档保证金"].includes(action) ? "deposits" : r.kind === "tasks" ? "exceptions" : r.kind;
+    v = { ...v };
+    if (v.voucher) v.voucher = v.voucher.trim();
+    if (v.note) v.note = v.note.trim();
+    const operationPage = ["登记收押", "登记减免", "收取归档保证金", "结清历史押金"].includes(action) ? "deposits" : r.kind === "tasks" ? "exceptions" : r.kind;
     check(
-      action === "提出认领" ? a.menus.has("receipts") : allowed(s, p, operationPage, "编辑") || allowed(s, p, operationPage, "配置"),
+      action === "提出认领" ? allowed(s, p, "receipts", "编辑") && isFinance(s, p) : allowed(s, p, operationPage, "编辑") || allowed(s, p, operationPage, "配置"),
       "缺少该页面的操作权限"
     );
     switch (action) {
@@ -1514,7 +2074,7 @@ var Workspace = (() => {
         break;
       }
       case "发布版本": {
-        check(a.ops.has("配置") && r.status === "草稿", "仅可发布配置草稿");
+        check(allowed(s, p, r.kind, "配置") && r.status === "草稿", "仅可发布配置草稿");
         if (r.kind === "flows") {
           check(!liveIntakeStores.has(s) || r.data.process !== "受案", "请从受案审批设计发布版本");
           for (const node of stages(r.data, "999999999999"))
@@ -1533,6 +2093,14 @@ var Workspace = (() => {
         r.status = r.kind === "flows" ? "已发布" : "已生效";
         break;
       }
+      case "结清历史押金": {
+        check(isFinance(s, p) && allowed(s, p, "deposits", "编辑") && r.kind === "intake" && r.status === "已归档", "请由财务办理已归档案件的剩余押金");
+        check(["公函押金", "归档保证金"].includes(v.depositType) && v.voucher?.trim(), "请选择押金类别并填写实际退款凭证");
+        const m = caseMoney(s, r.id, "", "9999", v.depositType);
+        check(!m.reserved && m.available > 0, "没有可结清余额，或仍有在途退款");
+        insert(s, "deposits", r.title + " · 历史归档退押", "已退款", p, { depositType: v.depositType, amount: amountOf(m.available), voucher: v.voucher, paidDay: day() }, r.id);
+        break;
+      }
       case "收取归档保证金":
       case "登记收押":
       case "登记减免": {
@@ -1540,10 +2108,11 @@ var Workspace = (() => {
           r.kind === "intake" && r.data.caseNo && canOperate(s, p, "finance") && a.menus.has("deposits"),
           "请由财务选择已登记案件"
         );
+        check(r.status !== "已归档", "已归档案件不能新增收押");
         check(cents(v.amount) > 0 && v.voucher, "请填写金额及收款凭证或减免批件");
         if (action === "登记减免")
           check(
-            !exempt(s, r.id) && cents(v.amount) === cents(rule(s, "首函押金", "500")),
+            !exempt(s, r.id) && cents(v.amount) === cents(configured(s, "首函押金")),
             "本次减免应等于应缴首函押金，且不可重复"
           );
         const entry = insert(
@@ -1559,20 +2128,34 @@ var Workspace = (() => {
         break;
       }
       case "核销分摊": {
-        check(canOperate(s, p, "finance") && r.kind === "receipts", "请切换财务岗位");
-        const contract = get(s, v.contract);
-        check(contract?.kind === "contracts", "请选择应收合同期次");
+        check(isFinance(s, p) && r.kind === "receipts", "请切换财务岗位");
+        let contract = get(s, v.contract);
+        check(contract && ["contracts", "advisers"].includes(contract.kind) && canSee(s, p, contract), "请选择有权查看的应收合同期次或顾问合同");
+        if (contract?.kind === "advisers") {
+          const adviser = contract;
+          contract = of(s, "contracts").find((c) => c.data.adviserId === adviser.id) || insert(s, "contracts", adviser.title, "履行中", p, {
+            adviserId: adviser.id,
+            amount: adviser.data.amount,
+            client: label(s, adviser.data.client),
+            feeType: "固定收费",
+            installment: "顾问合同",
+            due: adviser.data.end
+          }, "", adviser.team);
+        }
+        check(!r.data.contract || r.data.contract === contract.id, "请选择本笔到账关联的合同");
+        if (r.data.otherMatter) check(v.contract === r.data.otherMatter || contract.data.projectId === r.data.otherMatter || contract.data.adviserId === r.data.otherMatter, "核销对象与到账关联事项不符");
         check(!r.caseId || r.caseId === contract.caseId, "请选择本笔到账关联案件的合同");
         const fee = cents(v.fee), held = cents(v.deposit);
+        check(!held || contract.caseId && get(s, contract.caseId)?.status !== "已归档", "收取公函押金须关联尚未归档的案件");
         check(fee >= 0 && held >= 0 && fee + held > 0, "请填写本次分摊金额");
         const used = cents(r.data.used), old = cents(r.data.held);
         check(used + old + fee + held <= cents(r.data.amount), "超过本笔可分配余额");
-        const prior = of(s, "receipts").flatMap(allocations).filter((x) => x.contract === v.contract).reduce((n, x) => n + cents(x.fee), 0);
+        const prior = of(s, "receipts").flatMap(allocations).filter((x) => x.contract === contract.id).reduce((n, x) => n + cents(x.fee), 0);
         check(fee <= cents(contract.data.amount) - prior, "超过合同期次剩余应收");
         check(contract.data.feeType !== "风险代理" || contract.data.trigger, "风险应收尚未确认");
         r.data.allocations = JSON.stringify([
           ...allocations(r),
-          { contract: v.contract, fee: amountOf(fee), deposit: amountOf(held), date: day() }
+          { contract: contract.id, fee: amountOf(fee), deposit: amountOf(held), date: day() }
         ]);
         Object.assign(r.data, { used: amountOf(used + fee), held: amountOf(old + held) });
         r.caseId = r.caseId || contract.caseId;
@@ -1584,35 +2167,111 @@ var Workspace = (() => {
         r.status = "待核销";
         r.data.claimant = p.id;
         break;
+      case "补传发票二维码":
+        check(r.kind === "invoices" && r.status === "已开票" && isFinance(s, p), "请由财务补传已开票记录");
+        check(list(v.invoiceQr).length === 1 && /\.(png|jpe?g|webp)$/i.test(v.invoiceQr.split("~")[0]), "请上传一张发票二维码图片");
+        r.data.invoiceQr = v.invoiceQr;
+        break;
+      case "登记发票冲销":
+      case "登记付款冲销": {
+        const invoice = action === "登记发票冲销";
+        check(
+          isFinance(s, p) && canSee(s, p, r, "编辑") && allowed(s, p, r.kind, "编辑") && (invoice ? r.kind === "invoices" && r.status === "已开票" : r.kind === "expenses" && r.status === "已付款"),
+          "请由财务核对原单，只有已开票或已付款报销单可登记冲销"
+        );
+        const voucher = v.voucher?.trim(), reason = v.note?.trim();
+        check(voucher && reason && voucher.length <= 160 && reason.length <= 2e3, "请填写实际冲销凭证号和原因");
+        const snapshot = {
+          originalId: r.id,
+          originalStatus: r.status,
+          originalVoucher: (invoice ? r.data.ticket : r.data.voucher) || "",
+          amount: (invoice ? r.data.actual : r.data.amount) || r.data.amount,
+          reversalVoucher: voucher,
+          reason
+        };
+        r.status = "已冲销";
+        history(r, p, action, "原单 " + r.id + " · 冲销凭证 " + voucher + " · " + reason, snapshot);
+        return;
+      }
       case "登记开票":
-        check(canOperate(s, p, "finance") && r.status === "待开票" && v.voucher, "请由财务填写票号");
+        check(isFinance(s, p) && r.status === "待开票" && v.voucher, "请由财务填写票号");
         const issued = v.actual || r.data.amount;
         check(cents(issued) > 0, "票面金额须大于零");
         check(cents(issued) === cents(r.data.amount) || v.note, "请填写票面金额与申请金额的差异原因");
+        check(r.kind === "invoices", "请选择开票申请");
+        if (v.invoiceQr) {
+          check(list(v.invoiceQr).length === 1 && /\.(png|jpe?g|webp)$/i.test(v.invoiceQr.split("~")[0]), "请上传一张 PNG、JPEG 或 WebP 发票二维码图片");
+          r.data.invoiceQr = v.invoiceQr;
+        }
         r.data.actual = issued;
         r.data.ticket = v.voucher;
         r.data.issuedDay = day();
         r.status = "已开票";
         break;
+      case "确认收到纸质材料":
+      case "确认档案与领导签字":
+      case "财务完结归档": {
+        check(r.kind === "archives" && r.data.archiveSettlement && r.owner !== p.id, "请选择其他人员提交的归档单");
+        const c = requireCase(s, r);
+        check(c.status === "待归档", "案件当前不可归档");
+        if (action === "确认收到纸质材料") {
+          check(r.status === "待行政交接" && canOperate(s, p, "admin"), "请由行政核对纸质交接");
+          r.data.paperReceivedBy = p.id;
+          r.status = "待档案核验";
+        } else if (action === "确认档案与领导签字") {
+          check(r.status === "待档案核验" && canOperate(s, p, "archivist") && v.signer?.trim(), "请由档案员核对纸质卷宗，并登记签字领导");
+          const files = of(s, "files").filter((f) => f.caseId === c.id && f.status !== "已删除");
+          check(archiveRequired(s, c.id, r).every((k) => has(v.check, k) && has(r.data.checklist, k) && files.some((f) => f.data.category === k)), "请逐项核验本案的必交材料");
+          r.data.archiveNo = archiveNumber(s);
+          r.data.frozen = JSON.stringify(files.sort((a2, b) => Number(a2.data.order || 0) - Number(b.data.order || 0) || a2.id.localeCompare(b.id)).map((f) => [f.title, f.data.version, f.data.category, f.id]));
+          for (const f of files) f.status = "已冻结";
+          r.data.signer = v.signer.trim();
+          r.status = "待财务完结";
+        } else {
+          check(r.status === "待财务完结" && isFinance(s, p), "请由财务在档案验收后办理");
+          const refunds = ["公函押金", "归档保证金"].map((fund) => ({ fund, m: caseMoney(s, c.id, "", "9999", fund) }));
+          check(refunds.every((x) => !x.m.reserved), "请先核清在途退款");
+          check(refunds.every((x) => !x.m.available) || v.voucher?.trim(), "请在实际退款后登记退款凭证");
+          for (const { fund, m } of refunds.filter((x) => x.m.available > 0)) insert(s, "deposits", c.title + " · 归档退押", "已退款", p, { depositType: fund, amount: amountOf(m.available), voucher: v.voucher, paidDay: day(), archiveId: r.id }, c.id);
+          r.status = c.status = "已归档";
+          r.data.archivedDay = day();
+          history(c, p, "财务完结归档", r.data.archiveNo);
+        }
+        const role = r.status === "待档案核验" ? "archivist" : r.status === "待财务完结" ? "finance" : "";
+        signal(s, r, p, r.status + " · " + r.title, role ? of(s, "people").filter((x) => x.status === "启用" && has(x.data.roles, role)).map((x) => x.id) : [c.owner]);
+        break;
+      }
       case "登记付款":
       case "付款失败":
+        if (r.kind === "shares") check(managesShares(s, p, r.team), "当前分配超出付款授权范围");
         check(
           canOperate(s, p, "finance") && ["待付款", "付款待核"].includes(r.status) && v.voucher,
           "请由财务填写凭证号或失败原因"
         );
-        r.data.voucher = v.voucher;
-        r.data.paidDay = day();
-        r.status = action === "付款失败" ? "付款待核" : r.kind === "deposits" ? "已退款" : "已付款";
+        if (action === "付款失败") {
+          r.status = "付款待核";
+          r.data.paymentFailure = v.voucher;
+          delete r.data.voucher;
+          delete r.data.paidDay;
+        } else {
+          r.status = r.kind === "deposits" ? "已退款" : "已付款";
+          r.data.voucher = v.voucher;
+          r.data.paidDay = day();
+          delete r.data.paymentFailure;
+        }
         break;
       case "登记签发":
         check(canOperate(s, p, "admin") && r.status === "待签发", "请由行政登记已获批函件");
-        if (r.kind === "letters" && r.caseId)
-          check(caseMoney(s, r.caseId).balance >= charge(s, r), "首函押金未到账，请先由财务登记扣收");
-        if (r.kind === "seals" && r.data.sealMode === "图片盖章") {
+        if (r.kind === "letters" && r.caseId) {
+          check(requireCase(s, r).status === "办理中", "已办结或归档的案件不能签发函件");
+          check(caseMoney(s, r.caseId).available >= charge(s, r), "首函押金未到账，请先由财务登记扣收");
+        }
+        if (["seals", "letters"].includes(r.kind) && r.data.sealMode === "图片盖章") {
           check(v.stampedFile && v.stampedFile !== r.data.materials && v.stampSource === r.data.materials, "请先在已批准的合同原件上加盖印章");
           r.data.stampedFile = v.stampedFile;
         }
-        if (["介绍信", "调查专用证明"].includes(r.data.type)) {
+        if (r.kind === "letters" && r.data.letterNo) r.data.issuedNo = r.data.letterNo;
+        else if (["介绍信", "调查专用证明"].includes(r.data.type)) {
           const series = r.data.type;
           const year = day().slice(0, 4);
           const prefix = (series === "介绍信" ? "介" : "证") + "〔" + year + "〕";
@@ -1625,9 +2284,9 @@ var Workspace = (() => {
           const seq = highest + 1;
           Object.assign(r.data, { issueSeries: series, issueYear: year, issueSequence: String(seq) });
           r.data.issuedNo = prefix + String(seq).padStart(4, "0") + "号";
-        } else r.data.issuedNo = rule(s, "函号", "明函", r.data.type) + "-" + ++s.serial;
+        } else r.data.issuedNo = nextNumber(s, "issuedNo", configured(s, "函号", r.data.type) + "-" + day().slice(0, 4) + "-");
         r.data.issuedDay = day();
-        r.data.template = rule(s, "文书模板", "", r.data.type);
+        r.data.template = r.data.letterBody || rule(s, "文书模板", "", r.data.type);
         r.status = "已签发";
         break;
       case "作废":
@@ -1641,13 +2300,13 @@ var Workspace = (() => {
           "请选择有权查看的正式案件"
         );
         check(!r.caseId && (r.data.oldNo || r.data.path === "刑事临时事项"), "请从尚未映射的历史记录进入");
-        if (r.data.type === "刑事会见函") check(linked.data.type === "刑事", "会见函须关联刑事案件");
+        if (["会见函", "刑事会见函"].includes(r.data.type)) check(linked.data.type === "刑事", "会见函须关联刑事案件");
         r.caseId = linked.id;
         r.team = linked.team;
         break;
       }
       case "确认补录": {
-        check(a.ops.has("配置") && r.status === "待核实", "请核对补录行");
+        check(allowed(s, p, "imports", "配置") && r.status === "待核实", "请核对补录行");
         check(
           !of(s, "imports").some(
             (x) => x.id !== r.id && x.data.oldNo === r.data.oldNo && x.data.type === r.data.type && x.status === "已确认"
@@ -1674,17 +2333,21 @@ var Workspace = (() => {
         check(r.status === "借阅中", "当前未借出");
         r.status = "已归还";
         break;
-      case "发布公告":
+      case "发布公告": {
         check(r.status === "草稿", "公告已发布");
-        r.status = "已发布";
+        const teams = list(r.data.audience);
+        for (const id of teams) {
+          const target = get(s, id);
+          check(target?.kind === "departments" && target.status === "启用", "接收团队不存在或已停用，请重新选择");
+        }
+        const recipients2 = of(s, "people").filter((x) => x.status === "启用" && (!r.data.audience || teams.some((id) => has(x.data.teams, id)))).map((x) => x.id);
+        check(recipients2.length, "接收团队没有启用的成员，请重新选择");
+        r.data.recipients = join(recipients2);
         r.data.published = day();
-        r.data.recipients = join(
-          of(s, "people").filter(
-            (x) => x.status === "启用" && (!r.data.audience || list(x.data.teams).some((t2) => has(r.data.audience, t2)))
-          ).map((x) => x.id)
-        );
-        signal(s, r, p, "公告 · " + r.title, list(r.data.recipients));
+        r.status = "已发布";
+        signal(s, r, p, "公告 · " + r.title, recipients2);
         break;
+      }
       case "作废重开":
         throw Error("请从原单再次申请");
       case "取消日程":
@@ -1702,15 +2365,18 @@ var Workspace = (() => {
     if (!a.menus.has(page)) return [];
     if (["pending", "initiated", "handled", "exceptions"].includes(page)) {
       const tasks = of(s, "tasks");
-      if (page === "initiated")
+      if (page === "initiated") {
+        const mine = tasks.filter((t2) => t2.owner === p.id);
+        const linked = new Set(mine.map((t2) => t2.data.source));
         return [
-          ...tasks.filter((t2) => t2.owner === p.id),
-          ...s.rows.filter((r) => processNames[r.kind] && r.owner === p.id && r.status === "草稿")
+          ...mine,
+          ...s.rows.filter((r) => processNames[r.kind] && r.owner === p.id && r.status === "草稿" && !linked.has(r.id))
         ];
+      }
       if (page === "handled")
         return tasks.filter(
           (t2) => t2.history.some(
-            (h) => (h.actor ? h.actor === p.id : h.by === p.title) && ["通过", "退补", "拒绝"].includes(h.action)
+            (h) => h.actor === p.id && ["通过", "退补", "拒绝"].includes(h.action)
           )
         );
       if (page === "exceptions")
@@ -1726,7 +2392,7 @@ var Workspace = (() => {
         (r) => ["letters", "seals"].includes(r.kind) && ["已签发", "待签发", "已作废"].includes(r.status) && canSee(s, p, r)
       );
     let rows = of(s, aliases[page] || page).filter(
-      (r) => r.status !== "已删除" && (page === "conflicts" && a.ops.has("审批") || canSee(s, p, r))
+      (r) => r.status !== "已删除" && canSee(s, p, r, void 0, page)
     );
     if (page === "directory") rows = rows.filter((r) => r.status === "启用");
     if (page === "cases") rows = rows.filter((r) => r.data.caseNo);
@@ -1737,9 +2403,12 @@ var Workspace = (() => {
   }
   function auditRows(s, p, rows = s.rows) {
     const a = access(s, p);
-    return rows.filter(
-      (r) => a.menus.has(r.kind) && canSee(s, p, r.status === "已删除" ? { ...r, status: r.data.previousStatus || "停用" } : r) || r.kind !== "shares" && rolesOf(s, p).some((role) => role.id === "auditrole") && (!(r.kind === "projects" || r.data.projectId) || canSee(s, p, r)) && r.data.secret !== "密案" && get(s, r.caseId)?.data.secret !== "密案"
-    ).flatMap(
+    return rows.filter((r) => {
+      const before = r.status === "已删除" ? { ...r, status: r.data.previousStatus || "停用" } : r;
+      if (privateDraft(before) && r.owner !== p.id) return false;
+      if (r.kind === "checks" && !canSee(s, p, before)) return false;
+      return a.menus.has(r.kind) && canSee(s, p, before) || r.kind !== "shares" && rolesOf(s, p).some((role) => role.id === "auditrole") && (!(r.kind === "projects" || r.data.projectId) || canSee(s, p, before)) && r.data.secret !== "密案" && get(s, r.caseId)?.data.secret !== "密案";
+    }).flatMap(
       (r) => r.history.map((h, i) => ({
         ...r,
         id: r.id + "@" + i,
@@ -1772,21 +2441,26 @@ var Workspace = (() => {
     }
     if (page === "directory" || ["audit", "financial", "business"].includes(page)) return [];
     if (r.kind === "notices" && r.status === "已发布" && !has(r.data.readers, p.id)) out.push("确认阅读");
-    if (r.kind === "receipts" && r.status === "待认领" && access(s, p).menus.has("receipts") && !write)
-      out.push("提出认领");
     if (r.kind === "office" && r.data.projectId) return r.status === "审批中" && r.owner === p.id ? ["撤回"] : [];
-    if (!write) return out;
+    if (r.kind === "archives" && r.owner !== p.id && r.data.archiveSettlement && allowed(s, p, "archives", "编辑")) {
+      if (r.status === "待行政交接" && canOperate(s, p, "admin")) out.push("确认收到纸质材料");
+      if (r.status === "待档案核验" && canOperate(s, p, "archivist")) out.push("确认档案与领导签字");
+      if (r.status === "待财务完结" && isFinance(s, p)) out.push("财务完结归档");
+    }
+    if (!write || !canSee(s, p, r, "编辑") || r.kind === "opinions" && r.owner !== p.id) return out;
     if (["letters", "archives"].includes(r.kind) && !r.caseId && r.data.oldNo) out.push("关联正式案件");
     if (editable(r) && a.menus.has(r.kind) && !["历史版本"].includes(r.status) && (r.kind !== "notices" || r.owner === p.id))
       out.push("编辑");
-    if (processNames[r.kind] && ["草稿", "待补正", "已撤回"].includes(r.status)) out.push("提交审批");
+    if (processNames[r.kind] && ["草稿", "待补正", "已撤回"].includes(r.status) && r.owner === p.id) out.push("提交审批");
     if (processNames[r.kind] && r.status === "审批中" && r.owner === p.id) out.push("撤回");
     if (["flows", "rules"].includes(r.kind) && r.status === "草稿" && config) out.push("发布版本");
     if (r.kind === "receipts" && r.status !== "已核销") {
-      if (r.status === "待认领") out.push("提出认领");
-      if (canOperate(s, p, "finance")) out.push("核销分摊");
+      if (r.status === "待认领" && isFinance(s, p)) out.push("提出认领");
+      if (isFinance(s, p)) out.push("核销分摊");
     }
-    if (r.kind === "invoices" && r.status === "待开票" && canOperate(s, p, "finance")) out.push("登记开票");
+    if (r.kind === "invoices" && r.status === "已开票" && isFinance(s, p)) out.push("补传发票二维码", "登记发票冲销");
+    if (r.kind === "expenses" && r.status === "已付款" && isFinance(s, p)) out.push("登记付款冲销");
+    if (r.kind === "invoices" && r.status === "待开票" && isFinance(s, p)) out.push("登记开票");
     if (["expenses", "shares", "deposits"].includes(r.kind) && ["待付款", "付款待核"].includes(r.status) && canOperate(s, p, "finance"))
       out.push("登记付款", "付款失败");
     if (["letters", "seals"].includes(r.kind) && canOperate(s, p, "admin")) {
@@ -1889,10 +2563,11 @@ var Workspace = (() => {
     ["letter-opinion", "文书模板", "法律意见书", "本所接受委托，就下列事项出具法律意见。"],
     ["letter-bid", "文书模板", "投标报价", "本所就所列项目提交法律服务报价。"]
   ];
-  function installDefaults(add) {
+  function installDefaults(add, demo = false) {
     const groupPages = (ids) => groups.filter((g) => ids.includes(g.id)).flatMap((g) => g.pages.map((p) => p.key));
     const lawyer = [
       ...homePages,
+      "lawyerAnalytics",
       ...groupPages(["cases", "projects", "clients", "letters", "archives"]).filter((key) => key !== "sealLibrary"),
       "contracts",
       "invoices",
@@ -1905,19 +2580,20 @@ var Workspace = (() => {
     const roles = [
       ["director", "主任", Object.keys(pages), actions, "全所"],
       ["lawyer", "承办律师", lawyer, ["编辑"], "本人"],
+      [opinionRole, opinionReviewer, ["home", "messages", "pending", "handled", "opinions"], ["审批"], "本人"],
       ["reviewer", "受案审查员", [...lawyer, "exceptions"], ["编辑", "审批"], "所在团队"],
-      ["lead", "团队负责人", lawyer, ["编辑", "审批", "导出"], "所在团队"],
+      ["lead", "团队负责人", [...lawyer, "firmAnalytics"], ["编辑", "审批", "导出"], "所在团队"],
       [
         "finance",
         "财务经办",
-        [...homePages, ...groupPages(["finance", "reports"]), "cases", "archived"],
+        [...homePages, ...groupPages(["finance"]), "business", "financial", "cases", "archived", "archives", "advisers"],
         ["编辑", "审批", "导出"],
         "全所"
       ],
       [
         "admin",
         "行政经办",
-        [...homePages, ...groupPages(["letters", "office"]), "cases", "clients"],
+        [...homePages, ...groupPages(["letters", "office"]), "cases", "clients", "archives"],
         ["编辑", "审批"],
         "全所"
       ],
@@ -1931,8 +2607,8 @@ var Workspace = (() => {
       [
         "system",
         "系统管理员",
-        [...homePages, ...groupPages(["settings"]), "exceptions"],
-        ["编辑", "配置"],
+        [...homePages, ...groupPages(["settings"]), "exceptions", "deposits"],
+        ["编辑", "配置", "导出"],
         "全所"
       ],
       ["assistant", "律师助理", [...homePages, "cases", "projects", "projectTasks", "projectStats", "intake", "files", "clients"], ["编辑"], "本人"],
@@ -1945,6 +2621,10 @@ var Workspace = (() => {
           if (["notices", "library"].includes(key) && id !== "admin" || ["shares", "receipts"].includes(key) && id !== "finance")
             readOnly[key] = ops.filter((a) => a !== "编辑");
         }
+      if (id === "finance") readOnly.advisers = [];
+      if (id === "system") {
+        for (const key of menus) readOnly[key] = key === "deposits" ? ["导出"] : (readOnly[key] || ops).filter((a) => a !== "导出");
+      }
       add("roles", id, title, "启用", {
         menus: join(menus),
         actions: join(ops),
@@ -1955,18 +2635,25 @@ var Workspace = (() => {
     }
     for (const [id, type, applies, value] of intakeRules)
       add("rules", id, applies + " · " + type, "已生效", { type, applies, value, version: "1", effective: "2000-01-01" });
+    if (!demo) {
+      add("rules", "rule5", "归档材料规则", "已生效", { type: "归档材料", value: "委托合同、办结报告", version: "1", effective: day(), applies: "全所" });
+      return;
+    }
     const flowList = [
       ["受案", "reviewer", "reviewer"],
       ["开函", "admin", ""],
       ["用章", "admin", ""],
       ["开票", "finance", ""],
       ["退押", "finance", ""],
-      ["归档", "archivist", ""],
+      ["归档", "admin", ""],
       ["报销", "lead", "finance"],
       ["借阅", "archivist", ""],
-      ["日常申请", "lead", ""]
+      ["日常申请", "lead", ""],
+      ["解除合同", "finance", "director"],
+      ["合同审查意见书", opinionRole, ""]
     ];
-    for (const [i, [process, reviewer, nextRole]] of flowList.entries())
+    for (const [i, [process, reviewer, nextRole]] of flowList.entries()) {
+      if (process === "退押") continue;
       add("flows", "flow" + i, process + "审批流程", "已发布", {
         process,
         reviewer,
@@ -1979,13 +2666,15 @@ var Workspace = (() => {
         withdraw: "是",
         version: "1"
       });
+    }
     for (const [i, [type, value]] of [
       ["案号", "明律"],
       ["收费标准", "试点收费指引 V1"],
       ["函号", "明函"],
       ["文书模板", "兹指派本所承办律师办理相关委托事项。"],
       ["首函押金", "500"],
-      ["归档材料", "委托合同、办结报告"]
+      ["归档材料", "委托合同、办结报告"],
+      ["档号", "明档"]
     ].entries())
       add("rules", "rule" + i, type + "规则", "已生效", {
         type,
@@ -1996,10 +2685,36 @@ var Workspace = (() => {
       });
   }
 
+  // apps/web/src/domain/deadlines.ts
+  function deadlineKey(due) {
+    if (!due) return "";
+    const time = due.slice(11, 16);
+    return due.slice(0, 10) + " " + (time || "24:00");
+  }
+  function byDeadline(a, b) {
+    const left = deadlineKey(a.data.due);
+    const right = deadlineKey(b.data.due);
+    if (!left || !right) return Number(!left) - Number(!right);
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+
   // apps/web/src/domain/ledger.ts
   function fieldName(kind, k) {
+    if (kind === "intake" && k === "approved") return "受案通过日期";
+    if (kind === "cashDeposits") {
+      const title = { depositType: "押金类别", amount: "金额（元）", voucher: "凭证号／减免批件" };
+      if (title[k]) return title[k];
+    }
     return specs[kind]?.fields.find((f) => f.key === k)?.label || metaLabels[k] || {
       archiveState: "归档状态",
+      parties: "当事人",
+      depositState: "押金缴纳情况",
+      refundState: "退还情况",
+      cashReceived: "已核销到账",
+      fundHeld: "已收押金",
+      fundPaid: "已退押金",
+      fundBalance: "押金余额",
+      lawyer: "承办律师",
       matterType: "案类",
       caseRefunded: "已退押（全案）",
       caseBilled: "已开票（全案）",
@@ -2049,14 +2764,20 @@ var Workspace = (() => {
     return ["title", "status", "owner", "team", "date", "caseId", "id"].includes(k) ? String(r[k] || "") : r.data[k] || "";
   }
   function display(s, r, k) {
+    if (k === "intakeNo" && r.kind === "intake") return recordNumber(s, r);
     if (k === "tax" && r.kind === "shares" && r.data.batchId) return r.data.tax + "%";
     if (k === "candidateIds" && r.kind === "tasks" && r.status === "审批中" && r.data.engine !== "flowable")
       return candidates(s, r).map((person2) => person2.title).join("、") || "—";
     const v = valueOf(r, k);
-    if (k === "depositType" && !v && r.kind === "deposits") return "公函押金";
+    if (r.kind === "intake" && k === "team" && !v) return personalIntakeLabel;
+    if (k === "depositType" && !v && ["deposits", "cashDeposits"].includes(r.kind)) return "公函押金";
     if (!v) return "—";
     const f = specs[r.kind]?.fields.find((f2) => f2.key === k);
-    if (f?.type === "money" || [
+    if (f?.type === "money" || r.kind === "cashDeposits" && k === "amount" || [
+      "fundHeld",
+      "fundPaid",
+      "fundBalance",
+      "cashReceived",
       "net",
       "grossShare",
       "deduction",
@@ -2089,6 +2810,10 @@ var Workspace = (() => {
       return list(v).map((key) => pages[key]).filter(Boolean).join("、");
     if ([
       "owner",
+      "lawyer",
+      "otherMatter",
+      "lead",
+      "reviewer",
       "team",
       "caseId",
       "source",
@@ -2102,6 +2827,9 @@ var Workspace = (() => {
       "recipients",
       "candidateIds",
       "signedBy",
+      "financeCheckedBy",
+      "depositCheckedBy",
+      "adviserId",
       "claimant"
     ].includes(k) || [
       "dept",
@@ -2112,6 +2840,7 @@ var Workspace = (() => {
       "people",
       "peopleMulti",
       "client",
+      "adviser",
       "case",
       "letter",
       "contract"
@@ -2123,24 +2852,43 @@ var Workspace = (() => {
     const specific = {
       shares: ["team", "caseId", "batchId", "beneficiary", "shareRole", "grossShare", "net"],
       directory: ["department", "teams", "roles", "phone"],
-      cases: ["caseNo", "type", "lawyer", "team"],
+      cases: ["caseNo", "type", "parties", "lawyer", "team", "depositState", "cashReceived"],
       conflicts: ["client", "opponent", "lawyer", "team"],
-      issued: ["issuedNo", "type", "recipient", "caseId"],
-      archived: ["archiveNo", "caseId", "location"],
+      issued: ["issuedNo", "type", "recipient", "caseId", "issuedDay"],
+      archived: ["archiveNo", "caseId", "location", "archivedDay"],
       pending: ["process", "node", "candidateIds", "owner", "due"],
       initiated: ["process", "node", "candidateIds", "due"],
-      handled: ["process", "node", "owner", "date"],
+      handled: ["process", "node", "owner", "handledDay"],
       exceptions: ["process", "node", "currentRole", "due"],
       audit: ["source", "by", "at", "note"],
       contracts: ["caseId", "matterType", "installment", "amount", "income", "outstanding", "archiveState", "caseRefunded", "caseBilled", "installmentBilled"],
-      deposits: ["caseId", "depositType", "amount", "voucher", "paidDay"],
+      deposits: ["caseNo", "lawyer", "depositState", "fundHeld", "fundPaid", "fundBalance", "refundState"],
       receipts: ["payer", "amount", "used", "held", "balance"]
     };
     return specific[page] || specs[aliases[page] || page]?.columns || [];
   }
-  function ledgerRows(s, p, page) {
+  function depositRegister(s, p, fund) {
+    if (!access(s, p).menus.has("deposits")) return [];
+    return of(s, "intake").filter((c) => c.data.caseNo && canSee(s, p, c, void 0, "deposits")).map((c) => {
+      const m = caseMoney(s, c.id, "", "9999", fund);
+      return { id: c.id, kind: "depositSummary", title: c.title, status: c.status, owner: "", team: c.team, date: c.date, caseId: c.id, history: [], data: {
+        caseNo: c.data.caseNo,
+        lawyer: c.data.lawyer,
+        depositState: depositState(s, c.id, fund),
+        fundHeld: amountOf(m.held),
+        fundPaid: amountOf(m.paid),
+        fundBalance: amountOf(m.balance),
+        refundState: m.reserved ? "退款在途" : m.paid && m.balance ? "部分退还" : m.paid ? "已退还" : m.held ? "未退还" : "无待退押金"
+      } };
+    });
+  }
+  function ledgerRows(s, p, page, fund = "公函押金") {
+    if (page === "deposits") return depositRegister(s, p, fund);
     let base = page === "audit" ? auditRows(s, p) : projected(s, p, page);
+    if (page === "archived") base = base.map((r) => ({ ...r, data: { ...r.data, archivedDay: archiveCompletionDay(r) } }));
+    if (page === "handled") base = base.map((r) => ({ ...r, data: { ...r.data, handledDay: handledDay(r, p) } }));
     if (page === "flows" && liveIntakeStores.has(s)) base = base.filter((r) => r.data.process !== "受案");
+    if (page === "cases") base = base.map((c) => ({ ...c, data: { ...c.data, parties: [c.data.client, c.data.opponent, c.data.defendant].filter(Boolean).join("／"), depositState: depositState(s, c.id), cashReceived: amountOf(caseMoney(s, c.id).fee) } }));
     if (page === "contracts") {
       const menus = access(s, p).menus;
       const fees = /* @__PURE__ */ new Map(), refunded = /* @__PURE__ */ new Map(), billed = /* @__PURE__ */ new Map(), byContract = /* @__PURE__ */ new Map();
@@ -2162,7 +2910,7 @@ var Workspace = (() => {
           ...r,
           data: {
             ...r.data,
-            matterType: matter2?.data.type || (project && !r.caseId ? "独立项目" : ""),
+            matterType: r.data.importId && r.data.type || matter2?.data.type || (project && !r.caseId ? "独立项目" : ""),
             archiveState: matter2 || project ? { "已归档": "已归档", "待归档": "待归档", "已结项": "待归档" }[(matter2 || project).status] || "未归档" : "",
             caseRefunded: matter2 && menus.has("deposits") ? amountOf(refunded.get(r.caseId) || 0) : "",
             caseBilled: matter2 && menus.has("invoices") ? amountOf(billed.get(r.caseId) || 0) : "",
@@ -2204,6 +2952,9 @@ var Workspace = (() => {
   function occurs(r, date2) {
     return r.data.day === date2 || r.data.repeat === "每周" && r.data.day <= date2 && new Date(r.data.day).getUTCDay() === new Date(date2).getUTCDay();
   }
+  function handledDay(r, p) {
+    return [...r.history].reverse().find((h) => h.actor === p.id && ["通过", "拒绝", "退补"].includes(h.action))?.at.slice(0, 10) || r.date;
+  }
   function filterLedger(s, p, page, base, q) {
     const { word, status, type, from, to, team: team2, person: person2, dep, role, rangeDay, scope } = q;
     const keyDate = q.dateField || {
@@ -2214,46 +2965,59 @@ var Workspace = (() => {
       receipts: "day",
       pending: "due",
       handled: "handledDay",
+      archived: "archivedDay",
+      issued: "issuedDay",
       cases: "approved"
     }[page];
-    const dateOf = (r) => keyDate === "handledDay" ? r.history.filter(
-      (h) => (h.actor ? h.actor === p.id : h.by === p.title) && ["通过", "拒绝", "退补"].includes(h.action)
-    ).at(-1)?.at.slice(0, 10) || r.date : (r.data[keyDate] || r.date).slice(0, 10);
+    const dateOf = (r) => keyDate === "handledDay" ? handledDay(r, p) : (r.data[keyDate] || r.date).slice(0, 10);
     const cat = (r) => page === "contracts" ? r.data.matterType : r.data.process || r.data.type || "";
-    const belongs = (r) => page === "people" || page === "directory" ? has(r.data.teams, team2) : r.team === team2;
-    return base.filter(
+    const belongs = (r) => {
+      if (page === "people" || page === "directory") return has(r.data.teams, team2);
+      if (r.kind === "intake" && team2 === personalIntakeFilter.value) return !r.team;
+      return r.team === team2;
+    };
+    const filtered = base.filter(
       (r) => (!word || [
         r.id,
+        recordNumber(s, r),
         r.title,
         r.status,
         label(s, r.owner),
         ...Object.entries(r.data).filter(([k]) => !["plan", "snapshot", "frozen"].includes(k)).map(([k]) => display(s, r, k))
-      ].join(" ").toLowerCase().includes(word.trim().toLowerCase())) && (!status || r.status === status) && (!type || cat(r) === type) && (page !== "library" || (!q.year || r.data.year === q.year) && (!q.purpose || r.data.purpose === q.purpose)) && (!from || dateOf(r) >= from) && (!to || dateOf(r) <= to) && (!team2 || belongs(r)) && (!person2 || r.data.person === person2) && (!dep || r.data.department === dep || r.id === dep || r.data.parent === dep) && (!role || has(r.data.roles, role)) && (!rangeDay || occurs(r, rangeDay)) && (!scope || scope === "授权范围" || page === "issued" && scope === "待盖章" && r.kind === "seals" && r.data.sealMode === "图片盖章" && r.status === "待签发" || page === "expenses" && scope === "我的报销" && r.owner === p.id || scope === "我主办" && r.data.lawyer === p.id || scope === "我协办" && has(r.data.assistants, p.id) || scope === "我的团队" && has(p.data.teams, r.team)) && (!q.caseId || r.caseId === q.caseId || r.id === q.caseId)
+      ].join(" ").toLowerCase().includes(word.trim().toLowerCase())) && (!status || r.status === status) && (!type || cat(r) === type) && (page !== "library" || (!q.year || r.data.year === q.year) && (!q.purpose || r.data.purpose === q.purpose)) && (!from || dateOf(r) >= from) && (!to || dateOf(r) <= to) && (!team2 || belongs(r)) && (!person2 || r.data.person === person2) && (!dep || r.data.department === dep || r.id === dep || r.data.parent === dep) && (!role || has(r.data.roles, role)) && (!rangeDay || occurs(r, rangeDay)) && (!scope || scope === "授权范围" || page === "issued" && scope === "待盖章" && ["letters", "seals"].includes(r.kind) && r.data.sealMode === "图片盖章" && r.status === "待签发" || page === "expenses" && scope === "我的报销" && r.owner === p.id || scope === "我主办" && r.data.lawyer === p.id || scope === "我协办" && has(r.data.assistants, p.id) || scope === "我的团队" && has(p.data.teams, r.team)) && (!q.caseId || r.caseId === q.caseId || r.id === q.caseId)
     );
+    return page === "pending" ? filtered.sort(byDeadline) : filtered;
   }
 
   // apps/web/src/domain/reports.ts
   function reportGroup(s, entry, group) {
-    if (group === "团队") return label(s, entry.team ?? entry.r.team);
     const matter2 = entry.r.kind === "intake" ? entry.r : get(s, entry.caseId ?? entry.r.caseId);
+    if (group === "团队") {
+      const team2 = entry.team ?? entry.r.team;
+      return !team2 && matter2?.kind === "intake" ? personalIntakeLabel : label(s, team2);
+    }
     return matter2?.data.type || (entry.caseId ?? entry.r.caseId ? "案类未显示" : "未关联案件");
   }
   function reportLines(s, p, isFin, range, team2, type) {
     const start = range[0] || "0000", end = range[1] || "9999", within = (date2) => date2 >= start && date2 <= end;
+    const matchesTeam = (matter2, fallback = "") => {
+      if (team2 === personalIntakeFilter.value) return matter2?.kind === "intake" && !matter2.team;
+      return !team2 || (matter2?.team ?? fallback) === team2;
+    };
     const scope = of(s, "intake").filter(
-      (c) => c.data.caseNo && canSee(s, p, c) && (!team2 || c.team === team2) && (!type || c.data.type === type)
+      (c) => c.data.caseNo && canSee(s, p, c) && matchesTeam(c) && (!type || c.data.type === type)
     ), ids = new Set(scope.map((c) => c.id)), line = (r, value = 1, date2 = r.date, source = r) => ({
       r,
       value,
       date: date2,
       caseId: source.caseId,
-      team: source.caseId && get(s, source.caseId)?.team || source.team
+      team: get(s, source.caseId)?.team ?? source.team
     });
     const docs = (kind) => of(s, kind).filter((r) => ids.has(r.caseId) && canSee(s, p, r));
-    const approved = scope.filter((c) => within(c.data.approved || c.date)), closed = docs("closing").filter((r) => within(r.data.day || r.date)), arch = docs("archives").filter((r) => r.status === "已归档" && within(r.date));
+    const approved = scope.filter((c) => within(c.data.approved || c.date)), closed = docs("closing").filter((r) => within(r.data.day || r.date)), arch = docs("archives").filter((r) => r.status === "已归档").map((r) => line(r, 1, archiveCompletionDay(r))).filter((x) => within(x.date));
     const financialDocs = (kind) => of(s, kind).filter((r) => {
       const matter2 = get(s, r.caseId);
-      return canSee(s, p, r) && (!team2 || (matter2?.team || r.team) === team2) && (!type || matter2?.data.type === type);
+      return canSee(s, p, r) && matchesTeam(matter2, r.team) && (!type || matter2?.data.type === type);
     });
     const receiptScope = financialDocs("receipts");
     const contracts = financialDocs("contracts");
@@ -2289,22 +3053,317 @@ var Workspace = (() => {
       在办案件: scope.filter((x) => x.status === "办理中" && within(x.data.approved || x.date)).map((x) => line(x, 1, x.data.approved || x.date)),
       结案量: closed.map((x) => line(x, 1, x.data.day)),
       待归档: scope.filter((x) => x.status === "待归档" && closed.some((r) => r.caseId === x.id)).map((x) => line(x, 1, closed.find((r) => r.caseId === x.id).data.day)),
-      已归档: arch.map((x) => line(x)),
+      已归档: arch,
       已签发函件: [...docs("letters"), ...docs("seals")].filter((x) => x.status === "已签发" && within(x.data.issuedDay || x.date)).map((x) => line(x, 1, x.data.issuedDay || x.date))
     };
     return data;
   }
 
+  // apps/web/src/domain/analytics.ts
+  var counts = () => ({ received: 0, closed: 0, active: 0 });
+  function elapsedDays(start, end) {
+    const days = (Date.parse(end) - Date.parse(start)) / 864e5;
+    return Number.isInteger(days) && days >= 0 ? days : null;
+  }
+  function personalWork(cases, closures, person2, start, today) {
+    const aging = ["30 天以内", "31–90 天", "91–180 天", "180 天以上", "日期待核对"].map((name2) => ({ name: name2, lead: 0, assist: 0 }));
+    const matters = new Map(cases.map((c) => [c.id, c]));
+    const work = { lead: 0, assist: 0, aging, completed: [], medianDays: null };
+    for (const c of cases.filter((c2) => c2.status === "办理中")) {
+      const role = (c.data.lawyer || c.owner) === person2.id ? "lead" : "assist";
+      const days = elapsedDays(c.data.approved || c.date, today);
+      const index = days === null ? 4 : days <= 30 ? 0 : days <= 90 ? 1 : days <= 180 ? 2 : 3;
+      work[role]++;
+      aging[index][role]++;
+    }
+    if (!aging[4].lead && !aging[4].assist) aging.pop();
+    for (const closure of closures) {
+      const c = matters.get(closure.caseId);
+      const closed = closure.data.day || closure.date;
+      if (!c || closure.status !== "已办结" || closed < start || closed > today) continue;
+      work.completed.push({ id: c.id, title: c.title, closed, days: elapsedDays(c.data.approved || c.date, closed) });
+    }
+    work.completed.sort((a, b) => b.closed.localeCompare(a.closed) || a.title.localeCompare(b.title));
+    const durations = work.completed.map((c) => c.days).filter((n) => n !== null).sort((a, b) => a - b);
+    if (durations.length) {
+      const mid = Math.floor(durations.length / 2);
+      work.medianDays = (durations[mid] + durations[Math.floor((durations.length - 1) / 2)]) / 2;
+    }
+    return work;
+  }
+  function analytics(s, p, page, period, today = day()) {
+    const rights = access(s, p);
+    if (!rights.menus.has(page)) throw Error("无权访问此页面");
+    const personal = page === "lawyerAnalytics";
+    const caseScope = pageScope(s, p, "cases");
+    const [year, month, date2] = today.split("-").map(Number);
+    const months = Array.from({ length: period }, (_, i) => ({
+      month: new Date(Date.UTC(year, month - period + i, 1)).toISOString().slice(0, 7),
+      received: 0,
+      closed: 0
+    }));
+    const start = months[0].month + "-01";
+    const inPeriod = (value) => value >= start && value <= today;
+    const byMonth = new Map(months.map((m) => [m.month, m]));
+    const totals = counts();
+    const byTeam = /* @__PURE__ */ new Map();
+    const byType = /* @__PURE__ */ new Map();
+    const cases = projected(s, p, "cases").filter((r) => !personal || (r.data.lawyer || r.owner) === p.id || has(r.data.assistants, p.id));
+    const byId = new Map(cases.map((r) => [r.id, r]));
+    function count(r, key) {
+      totals[key]++;
+      if (personal) return;
+      const team2 = byTeam.get(r.team) || counts();
+      team2[key]++;
+      byTeam.set(r.team, team2);
+    }
+    for (const r of cases) {
+      const accepted = r.data.approved || r.date;
+      if (r.status === "办理中") count(r, "active");
+      if (!inPeriod(accepted)) continue;
+      const bucket = byMonth.get(accepted.slice(0, 7));
+      if (!bucket) continue;
+      count(r, "received");
+      bucket.received++;
+      const type = r.data.type || "未分类";
+      byType.set(type, (byType.get(type) || 0) + 1);
+    }
+    const closures = projected(s, p, "closing");
+    for (const r of closures) {
+      const matter2 = byId.get(r.caseId);
+      const closed = r.data.day || r.date;
+      if (!matter2 || r.status !== "已办结" || !inPeriod(closed)) continue;
+      const bucket = byMonth.get(closed.slice(0, 7));
+      if (!bucket) continue;
+      count(matter2, "closed");
+      bucket.closed++;
+    }
+    let fees = null;
+    let finance = null;
+    if (!personal && ["financial", "receipts", "contracts"].every((key) => rights.menus.has(key))) {
+      const contracts = projected(s, p, "contracts");
+      const visibleIds = new Set(contracts.map((r) => r.id));
+      const series = months.map(({ month: month2 }) => ({ month: month2, accrued: 0, collected: 0 }));
+      const buckets = new Map(series.map((m) => [m.month, m]));
+      for (const r of contracts) {
+        if (!inPeriod(r.date) || r.data.feeType === "风险代理" && !r.data.trigger) continue;
+        const bucket = buckets.get(r.date.slice(0, 7));
+        if (bucket) bucket.accrued += cents(r.data.amount);
+      }
+      for (const a of projected(s, p, "receipts").flatMap(allocations)) {
+        if (!visibleIds.has(a.contract) || !inPeriod(a.date) || cents(a.fee) <= 0) continue;
+        const bucket = buckets.get(a.date.slice(0, 7));
+        if (bucket) bucket.collected += cents(a.fee);
+      }
+      fees = series.reduce((sum, m) => sum + m.collected, 0);
+      finance = { accrued: series.reduce((sum, m) => sum + m.accrued, 0), months: series };
+    }
+    const week = Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(year, month - 1, date2 + i)).toISOString().slice(0, 10));
+    const scheduled = personal && rights.menus.has("calendar") ? projected(s, p, "calendar").filter((r) => r.status === "已安排" && (r.data.person || r.owner) === p.id).flatMap((r) => week.filter((d) => occurs(r, d)).map((date3) => ({
+      id: r.id,
+      title: r.title,
+      date: date3,
+      time: r.data.time || "",
+      type: r.data.type || "日程"
+    }))).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)) : null;
+    return {
+      start,
+      end: today,
+      scope: personal ? p.title : caseScope.all ? "全所可见案件" : caseScope.team ? "团队可见案件" : "本人可见案件",
+      casesVisible: rights.menus.has("cases"),
+      closingsVisible: rights.menus.has("cases") && rights.menus.has("closing"),
+      totals,
+      months,
+      fees,
+      finance,
+      scheduled,
+      work: personal ? personalWork(cases, closures, p, start, today) : null,
+      pending: personal && rights.menus.has("pending") ? projected(s, p, "pending").length : null,
+      types: [...byType].map(([name2, count2]) => ({ name: name2, count: count2 })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      teams: [...byTeam].map(([id, values]) => ({ id, name: id ? label(s, id) : personalIntakeLabel, ...values })).sort((a, b) => b.active - a.active || b.received - a.received || a.name.localeCompare(b.name))
+    };
+  }
+
+  // apps/web/src/domain/editBase.ts
+  function editBase(row2) {
+    const values = {};
+    for (const f of specs[row2.kind]?.fields || []) {
+      const k = f.key;
+      values[k] = f.type === "party" ? join(partyLinks(row2, k).map((x) => x.id ? "@client:" + x.id : x.name)) : (k === "title" || k === "caseId" || k === "team" || k === "status" ? row2[k] : row2.data[k]) || "";
+    }
+    if (row2.kind === "intake") Object.assign(values, intakeFiles(row2.data));
+    return values;
+  }
+  function mergeEdit(row2, changes, original) {
+    if (!original) throw Error("请更新客户端并重新打开此记录后再保存，避免覆盖已修改的内容");
+    const current = editBase(row2);
+    const result = { ...current, ...changes };
+    for (const key of Object.keys(changes)) {
+      if (!Object.hasOwn(current, key)) continue;
+      check(Object.hasOwn(original, key), "缺少原始字段，请重新打开记录");
+      if (original[key] === current[key]) continue;
+      if (changes[key] === original[key]) result[key] = current[key];
+      else if (changes[key] !== current[key]) {
+        const label2 = specs[row2.kind].fields.find((f) => f.key === key)?.label || key;
+        throw Error("「" + label2 + "」已被修改，请核对该字段后再保存");
+      }
+    }
+    return result;
+  }
+
+  // apps/web/src/domain/dictionaries.ts
+  var sources = /* @__PURE__ */ new Map();
+  var fieldCodes = /* @__PURE__ */ new Map();
+  function register(code, usage, fixed = false, aliases2 = []) {
+    const [kind, key] = code.split(".");
+    const field = specs[kind].fields.find((f) => f.key === key);
+    const items = field.options.map((value) => ({ value, enabled: true }));
+    sources.set(code, { code, usage, title: field.label, fixed, items });
+    for (const ref of [code, ...aliases2]) fieldCodes.set(ref, code);
+  }
+  register("expenses.type", "费用报销、项目报销");
+  register("calendar.type", "我的日程");
+  register("services.type", "客情与服务记录");
+  register("letters.type", "开函申请");
+  register("seals.type", "用章申请");
+  register("library.type", "律所资料库");
+  register("library.purpose", "律所资料库");
+  sources.set("projectDocs.category", {
+    code: "projectDocs.category",
+    title: "材料类别",
+    usage: "项目材料",
+    fixed: false,
+    items: ["客户材料", "证据", "工作底稿", "交付成果"].map((value) => ({ value, enabled: true }))
+  });
+  register("intake.type", "受案申请、历史台账补录", true, ["imports.caseType"]);
+  register("intake.feeType", "受案申请、合同与应收", true, ["contracts.feeType"]);
+  register("clients.type", "客户与当事人", true);
+  register("closing.type", "结案与解除", true);
+  register("letters.path", "开函申请", true);
+  register("letters.documentMode", "开函申请", true);
+  register("letters.sealMode", "开函申请、用章申请", true, ["seals.sealMode"]);
+  register("files.carrier", "电子卷宗", true);
+  register("loans.type", "借阅与归还", true);
+  register("office.type", "日常申请与工作日志", true);
+  register("office.leaveMode", "请假申请", true);
+  function dictionaries(s) {
+    const result = new Map(sources);
+    for (const r of s.rows) {
+      if (r.kind !== "dictionaries" || r.status !== "启用") continue;
+      const code = r.data.code;
+      const base = sources.get(code);
+      result.set(code, {
+        code,
+        title: base?.title ?? r.title,
+        usage: base?.usage ?? "",
+        fixed: !!base?.fixed,
+        items: JSON.parse(r.data.items)
+      });
+    }
+    return [...result.values()];
+  }
+  function activeValues(items) {
+    return items.filter((i) => i.enabled).map((i) => i.value);
+  }
+  function dictionaryOptions(s, code) {
+    const row2 = s.rows.find((r) => r.kind === "dictionaries" && r.status === "启用" && r.data.code === code);
+    return activeValues(row2 ? JSON.parse(row2.data.items) : sources.get(code)?.items ?? []);
+  }
+  function formField(s, kind, field, existing) {
+    const code = fieldCodes.get(kind + "." + field.key);
+    if (!code) return field;
+    const options = dictionaryOptions(s, code);
+    const previous = existing?.data[field.key];
+    if (previous && !options.includes(previous)) options.push(previous);
+    return { ...field, options };
+  }
+  function saveDictionary(s, p, v, create) {
+    check(allowed(s, p, "dictionaries", "配置"), "没有字典配置权限");
+    const code = v.code?.trim(), title = v.title?.trim();
+    const all = dictionaries(s);
+    const prev = all.find((d) => d.code === code);
+    check(create ? !prev : !!prev, create ? "字典编码已存在" : "字典不存在，请刷新");
+    check(prev || /^[a-z][a-z0-9_]{0,39}$/.test(code || ""), "字典编码须以小写字母开头，只能使用小写字母、数字、下划线，最多 40 位");
+    check(title && title.length <= 40 && !/[\r\n]/.test(title), "请填写 40 字以内的字典名称");
+    check(!all.some((d) => d.code !== code && d.title === title), "字典名称已存在");
+    check(!prev?.usage || title === prev.title, "系统字典名称不可更改");
+    check(v.items && v.items.length <= 24e3, "字典选项内容无效");
+    const raw = JSON.parse(v.items);
+    check(Array.isArray(raw) && raw.length > 0 && raw.length <= 200, "每个字典应包含 1 至 200 个选项");
+    const items = raw.map((i) => {
+      check(typeof i?.enabled === "boolean" && typeof i.value === "string" && !!i.value.trim() && i.value.trim().length <= 60 && !/[\r\n、]/.test(i.value), "选项不能为空或含顿号、换行，最多 60 字");
+      return { value: i.value.trim(), enabled: i.enabled };
+    });
+    const values = new Set(items.map((i) => i.value));
+    check(values.size === items.length, "同一字典中不能有重名选项");
+    check(items.some((i) => i.enabled), "请至少保留一个启用的选项");
+    if (prev?.fixed) check(
+      items.length === prev.items.length && prev.items.every((i) => values.has(i.value)),
+      "该字典关联业务规则，只允许启停和排序"
+    );
+    const current = s.rows.find((r) => r.kind === "dictionaries" && r.data.code === code);
+    const record = current ?? insert(s, "dictionaries", title, "启用", p);
+    record.team = "";
+    record.title = title;
+    record.data = { code, items: JSON.stringify(items) };
+    history(record, p, create ? "新增字典" : "维护字典", title, { title, ...record.data });
+  }
+
+  // apps/web/src/domain/formDictionaries.ts
+  function choiceControls(design) {
+    const controls = [];
+    function visit(rules) {
+      if (!Array.isArray(rules)) return;
+      for (const rule2 of rules) {
+        if (!rule2 || typeof rule2 !== "object") continue;
+        const tag = rule2._fc_drag_tag ?? rule2.type;
+        if (typeof rule2.field === "string" && rule2.field && ["select", "ld_category", "checkbox", "radio"].includes(tag)) {
+          controls.push({
+            key: rule2.field,
+            title: String(rule2.title || rule2.field),
+            rule: rule2,
+            multiple: tag === "checkbox" || tag === "select" && ["multiple", "tags"].includes(rule2.props?.mode)
+          });
+        }
+        visit(rule2.children);
+        if (Array.isArray(rule2.control)) for (const branch of rule2.control) visit(branch?.rule);
+      }
+    }
+    visit(design.rule);
+    return controls;
+  }
+  function resolveChoices(store, design) {
+    if (!design.dictionaryBindings) return design;
+    const result = JSON.parse(JSON.stringify(design));
+    for (const { key, rule: rule2 } of choiceControls(result)) {
+      if (!Object.hasOwn(design.dictionaryBindings, key)) continue;
+      const values = dictionaryOptions(store, design.dictionaryBindings[key]);
+      rule2.options = values.map((value) => ({ label: value, value }));
+      if (rule2.effect && typeof rule2.effect === "object" && "fetch" in rule2.effect) delete rule2.effect.fetch;
+      if (rule2.value != null && !(Array.isArray(rule2.value) ? rule2.value : [rule2.value]).every((v) => values.includes(v)))
+        delete rule2.value;
+    }
+    return result;
+  }
+  function resolveLaunch(store, launch) {
+    if (!launch.designer?.dictionaryBindings) return launch;
+    const designer = resolveChoices(store, launch.designer);
+    const controls = new Map(choiceControls(designer).map((c) => [c.key, c]));
+    const fields = launch.fields.map((f) => {
+      const control = controls.get(f.key);
+      if (!control || !Object.hasOwn(designer.dictionaryBindings, f.key)) return f;
+      const options = control.rule.options.map((o) => o.value);
+      return { ...f, options, dictionaryMultiple: control.multiple };
+    });
+    return { ...launch, designer, fields };
+  }
+
   // apps/web/src/domain/applicationForm.ts
   function visibleLaunches(s, p) {
     const teams = list(p.data.teams);
-    const all = access(s, p).all;
     return (s.launches || []).filter((d) => {
-      if (d.business === "受案") return false;
-      const custom = d.business === "自定义申请";
-      const page = custom ? "launch" : Object.keys(processNames).find((k) => processNames[k] === d.business);
-      return page && allowed(s, p, page, "编辑") && (d.teams.some((t2) => !t2 || teams.includes(t2)) || !custom && all);
-    });
+      return d.business === "自定义申请" && allowed(s, p, "launch", "编辑") && d.teams.some((t2) => !t2 || teams.includes(t2));
+    }).map((d) => resolveLaunch(s, d));
   }
   function formMaterials(answers) {
     const keys = /* @__PURE__ */ new Set();
@@ -2321,24 +3380,16 @@ var Workspace = (() => {
     collect(answers);
     return [...keys].join("、");
   }
-  function businessForm(s, kind, team2, row2) {
+  function businessForm(s, kind, _team, row2) {
     const business = processNames[kind];
     if (!business || kind === "intake") return void 0;
-    const prior = row2 && s.rows.find(
-      (t2) => t2.kind === "tasks" && t2.data.source === row2.id && ["草稿", "待补正"].includes(t2.status)
-    );
+    const prior = row2 && resumableTask(s, row2);
     if (prior) {
       const saved = JSON.parse(prior.data.snapshot || "{}").applicationForm;
       return saved ? JSON.parse(saved).definition : void 0;
     }
-    const routes = s.flowRoutes?.filter((r) => r.business === business);
-    const route = routes?.find((r) => r.team && r.team === team2) || routes?.find((r) => !r.team);
-    if (!route?.releaseId) return void 0;
-    if (!route.team && s.rows.some(
-      (r) => r.kind === "flows" && r.status === "已发布" && r.data.process === business && list(r.data.teams).includes(team2)
-    ))
-      return void 0;
-    return s.launches?.find((d) => d.releaseId === route.releaseId);
+    if (row2?.data.applicationForm) return JSON.parse(row2.data.applicationForm).definition;
+    return void 0;
   }
   function bindBusinessAnswers(s, row2, input, final) {
     if (row2.kind === "intake") {
@@ -2369,11 +3420,11 @@ var Workspace = (() => {
     let definition;
     if (priorId) {
       check(
-        prior?.kind === "tasks" && prior.owner === p.id && ["草稿", "待补正"].includes(prior.status),
+        prior?.kind === "tasks" && prior.owner === p.id && resumableStatus(prior.status),
         "当前申请无法补交"
       );
       source = get(s, prior.data.source);
-      check(source?.kind === "applications", "申请单不存在");
+      check(source?.kind === "applications" && source.owner === p.id && resumableTask(s, source)?.id === priorId, "当前申请无法补交");
       definition = JSON.parse(source.data.snapshot).definition;
     } else
       definition = visibleLaunches(s, p).find((d) => d.business === "自定义申请" && d.releaseId === release);
@@ -2387,7 +3438,7 @@ var Workspace = (() => {
     if (form) check(form.releaseId === release, "表单版本已变更");
     const { answers, amount: amount3, type } = validateAnswers(definition, form?.answers ?? input, true);
     const snapshot = JSON.stringify({ definition, answers });
-    const attachments2 = formMaterials(answers);
+    const attachments = formMaterials(answers);
     source ||= insert(s, "applications", title, "草稿", p, {}, "", team2);
     source.title = title;
     Object.assign(source.data, {
@@ -2395,7 +3446,7 @@ var Workspace = (() => {
       formId: definition.formId,
       formVersion: String(definition.formVersion),
       snapshot,
-      formMaterials: attachments2,
+      formMaterials: attachments,
       amount: amount3,
       type
     });
@@ -2408,7 +3459,7 @@ var Workspace = (() => {
       routeKey: "custom:" + definition.flowId,
       releaseId: release,
       snapshot,
-      formMaterials: attachments2,
+      formMaterials: attachments,
       due: day(2)
     });
     requestIntake(task, source, "提交");
@@ -2421,6 +3472,13 @@ var Workspace = (() => {
         const value = values[field.key];
         if (final && field.required) check(value != null && value !== "" && !(Array.isArray(value) && !value.length), "请填写" + field.label);
         if (value == null || value === "") continue;
+        if (field.dictionaryMultiple !== void 0) {
+          const selected = field.dictionaryMultiple ? value : [value];
+          check(
+            Array.isArray(selected) && selected.every((v) => typeof v === "string" && field.options?.includes(v)),
+            "字典选项已变更，请重新选择" + field.label
+          );
+        }
         if (field.kind === "amount") {
           amount4 = String(value);
           check(/^\d{1,12}(\.\d{1,2})?$/.test(amount4), "流程金额无效");
@@ -2482,9 +3540,9 @@ var Workspace = (() => {
   }
   function recipients(s, contract, role) {
     if (role === "团队留存") return of(s, "departments").filter((r) => r.id === contract.team && r.status === "启用");
-    const project = get(s, contract.data.projectId), matter2 = get(s, contract.caseId);
+    const project = get(s, contract.data.projectId), matter2 = get(s, contract.caseId) || get(s, contract.data.adviserId);
     const ids = role === "主办" ? [project?.data.lead || matter2?.data.lawyer] : role === "协办" ? list(project ? project.data.members : matter2?.data.assistants) : [];
-    return of(s, "people").filter((r) => r.status === "启用" && has(r.data.teams, contract.team) && ids.includes(r.id));
+    return of(s, "people").filter((r) => r.status === "启用" && (!contract.team || has(r.data.teams, contract.team)) && ids.includes(r.id));
   }
   function portion(cents2, basisPoints) {
     return Math.floor(cents2 / 1e4) * basisPoints + Math.round(cents2 % 1e4 * basisPoints / 1e4);
@@ -2519,7 +3577,7 @@ var Workspace = (() => {
       check(!seen.has(line.shareRole + ":" + line.beneficiary), "本次分配明细重复");
       seen.add(line.shareRole + ":" + line.beneficiary);
     }
-    const batch = "DIST-" + (s.serial + 1);
+    const batch = "DIST-" + recordSequence(s);
     lines.forEach((line, index) => {
       const r = insert(s, "shares", v.title.trim(), "待付款", p, {
         batchId: batch,
@@ -2539,6 +3597,17 @@ var Workspace = (() => {
       }, source.contract.caseId, source.contract.team);
       history(r, p, "确认创收分配", batch + " · " + source.receipt.id, { ...r.data });
     });
+  }
+
+  // apps/web/src/domain/roleMembership.ts
+  function reconcileRoleSelection(selected, direct, defaults, excluded) {
+    const defaultIds = new Set(defaults);
+    const directIds = new Set(direct);
+    const selectedIds = new Set(selected);
+    return {
+      direct: selected.filter((id) => !defaultIds.has(id) || directIds.has(id)),
+      excluded: [.../* @__PURE__ */ new Set([...excluded, ...defaults])].filter((id) => !selectedIds.has(id))
+    };
   }
 
   // apps/web/src/domain/projects.ts
@@ -2629,10 +3698,10 @@ var Workspace = (() => {
         check(c?.kind === "intake" && !!c.data.caseNo && c.status === "办理中" && access(s, p).menus.has("cases") && canSee(s, p, c), "请选择有权办理的已立案案件");
         check(!of(s, "projects").some((r) => r.caseId === c.id), "此案件已建立项目");
       }
-      const team2 = v.team || c?.team || list(p.data.teams)[0];
-      check(get(s, team2)?.kind === "departments" && get(s, team2)?.status === "启用" && (access(s, p).all || has(p.data.teams, team2)), "请选授权团队");
-      const type = choice(v.type, Object.keys(projectTemplates)), start = dateValue(v.start, "开始日期"), due = dateValue(v.due, "计划截止日");
-      check(start <= due, "截止日不能早于开始日");
+      const team2 = v.team ?? c?.team ?? "";
+      check(!team2 || assignableTeams(s, p, "projects").some((t2) => t2.id === team2), "请选授权团队");
+      const type = choice(v.type, Object.keys(projectTemplates)), start = dateValue(v.start, "开始日期"), due = v.due ? dateValue(v.due, "计划截止日") : "";
+      check(!due || start <= due, "截止日不能早于开始日");
       const project2 = insert(s, "projects", required(v.title, "项目名称"), "待立项", p, {
         type,
         ...clientData(s, p, required(v.client, "客户"), c),
@@ -2730,8 +3799,8 @@ var Workspace = (() => {
       manage();
       check(project.status === "待立项" && !waitingApproval(s, project), "立项审批期间不可改写资料");
       project.title = required(v.title, "项目名称");
-      const start = dateValue(v.start, "开始日期"), due = dateValue(v.due, "计划截止日");
-      check(start <= due, "截止日不能早于开始日");
+      const start = dateValue(v.start, "开始日期"), due = v.due ? dateValue(v.due, "计划截止日") : "";
+      check(!due || start <= due, "截止日不能早于开始日");
       Object.assign(project.data, { ...clientData(s, p, required(v.client, "客户"), project), scope: required(v.scope, "委托范围"), start, due, budget: amount2(v.budget) });
       for (const stage of rows("projectStages")) stage.data.due = due;
     } else if (action === "维护成员") {
@@ -2747,7 +3816,7 @@ var Workspace = (() => {
       need("projects");
       manage();
       check(project.status === "待立项", "项目已经立项");
-      if (action === "提交立项") approval(project, "项目立项", project.data.client + " · " + project.data.scope + "，预算 " + project.data.budget + " 元，截止 " + project.data.due);
+      if (action === "提交立项") approval(project, "项目立项", project.data.client + " · " + project.data.scope + "，预算 " + project.data.budget + " 元" + (project.data.due ? "，截止 " + project.data.due : ""));
       else {
         accepted();
         project.status = "进行中";
@@ -2848,7 +3917,7 @@ var Workspace = (() => {
         const stage = v.stageId ? linked("projectStages", v.stageId) : void 0;
         check(stage?.status !== "已完成", "阶段已完成");
         child("projectDocs", required(v.title, "材料名称"), "待收集", {
-          category: choice(v.category, ["客户材料", "证据", "工作底稿", "交付成果"]),
+          category: choice(v.category, dictionaryOptions(s, "projectDocs.category")),
           stageId: stage?.id || "",
           required: choice(v.required, ["是", "否"]),
           version: "0"
@@ -2951,7 +4020,7 @@ var Workspace = (() => {
             title,
             caseId: project.caseId,
             team: project.team,
-            type: choice(v.type, ["差旅", "诉讼垫付", "办公", "其他"]),
+            type: choice(v.type, dictionaryOptions(s, "expenses.type")),
             amount: sum,
             materials: required(v.materials, "票据")
           });
@@ -2964,7 +4033,7 @@ var Workspace = (() => {
         check(!blockers.length, blockers.join("，"));
         if (action === "申请结项") {
           const f = projectMoney(s, project);
-          if (f.outstanding > 0 || f.expenses.some((r) => !["已付款", "已拒绝", "已撤回"].includes(r.status))) required(v.note, "未结款项处置说明");
+          if (f.outstanding > 0 || f.expenses.some((r) => !["已付款", "已拒绝", "已撤回", "已冲销"].includes(r.status))) required(v.note, "未结款项处置说明");
           approval(project, "项目结项", required(v.note, "结项说明"));
           project.data.closureNote = v.note;
         } else {
@@ -3020,7 +4089,8 @@ var Workspace = (() => {
       p.data.phone = m.phone || "";
       p.data.accountRoles = m.grants;
       const assigned = of(s, "roles").filter((r) => list(r.data.assignedMembers).includes(m.id)).map((r) => r.id);
-      p.data.roles = join([...list(m.grants), ...assigned]);
+      const grants = list(m.grants).filter((id) => !list(get(s, id)?.data.excludedMembers).includes(m.id));
+      p.data.roles = join([...grants, ...assigned]);
     }
     for (const unit of of(s, "departments"))
       unit.data.members = join(
@@ -3059,6 +4129,7 @@ var Workspace = (() => {
     return p;
   }
   function recordConflictCheck(s, p, input) {
+    const source = get(s, input.source);
     const probe = row("intake", input.source || "", "", "", {
       client: input.client,
       opponent: input.opponent || "",
@@ -3073,18 +4144,18 @@ var Workspace = (() => {
       searchKey: input.searchKey || "",
       evidence: evidence.join("。"),
       reviewTrace: JSON.stringify(trace)
-    });
+    }, "", source?.team || "");
   }
   function visibleCheck(s, p, r) {
     const auth = access(s, p);
-    const reviewer = auth.ops.has("审批");
+    const reviewer = allowed(s, p, "conflicts", "审批") && canSee(s, p, r);
     const visible = (id) => {
       const ref = get(s, id);
       return !!ref && pageFor(s, p, ref, auth.menus) && canSee(s, p, ref);
     };
     const trace = readReview(r.data.reviewTrace);
     if (trace) {
-      const scrubbed = visibleReview(trace, reviewer, reviewer && auth.all, visible);
+      const scrubbed = visibleReview(trace, reviewer, reviewer && pageScope(s, p, "conflicts", "审批").all, visible);
       return { ...r, data: { ...r.data, reviewTrace: JSON.stringify(scrubbed), evidence: reviewEvidence(scrubbed).join("。") } };
     }
     const evidence = reviewer ? (r.data.evidence || "").split("。").map((line) => {
@@ -3095,6 +4166,29 @@ var Workspace = (() => {
     }).join("。") : "";
     return { ...r, data: { ...r.data, evidence } };
   }
+  function pastDecision(task, p, source) {
+    const history2 = task.history;
+    let last = history2.length - 1;
+    while (last >= 0 && !(history2[last].actor === p.id && ["通过", "退补", "拒绝", "改派"].includes(history2[last].action))) last--;
+    let start = last;
+    while (start >= 0 && !["提交", "补正重提"].includes(history2[start].action)) start--;
+    const anotherRound = history2.slice(last + 1).some((h) => ["提交", "补正重提"].includes(h.action)) || source?.data.instanceId && source.data.instanceId !== task.data.instanceId;
+    if (start >= 0 && !anotherRound && !["已撤回", "待补正", "草稿", "流转中"].includes(task.status)) return;
+    const snapshot = history2[start]?.snapshot;
+    const title = typeof snapshot?.title === "string" ? snapshot.title : task.data.process || "审批记录";
+    return {
+      id: task.id,
+      kind: "tasks",
+      owner: task.owner,
+      title,
+      date: task.date,
+      team: "",
+      caseId: "",
+      status: "已办理",
+      data: { process: task.data.process || "", historical: "1" },
+      history: last < 0 ? [] : history2.slice(start < 0 ? last : start, last + 1)
+    };
+  }
   function view(s, id, delivered) {
     const p = actor(s, id), a = access(s, p), inbox = new Set(delivered);
     const launches = visibleLaunches(s, p);
@@ -3102,9 +4196,9 @@ var Workspace = (() => {
     const visibleFlows = new Set(launches.filter((d) => d.business === "自定义申请").map((d) => "custom:" + d.flowId));
     const flowRoutes = (s.flowRoutes || []).filter((route) => {
       if (a.menus.has("flows")) return true;
-      if (route.business === "项目审批") return a.menus.has("projects") && (!route.team || a.all || teamIds.includes(route.team));
+      if (route.business === "项目审批") return a.menus.has("projects") && (!route.team || pageScope(s, p, "projects", "编辑").all || teamIds.includes(route.team));
       if (route.business.startsWith("custom:")) return visibleFlows.has(route.business);
-      return (!route.team || a.all || teamIds.includes(route.team)) && Object.entries(processNames).some(([key, business]) => business === route.business && a.menus.has(key));
+      return Object.entries(processNames).some(([key, business]) => business === route.business && a.menus.has(key) && (!route.team || teamIds.includes(route.team) || pageScope(s, p, key, "编辑").all));
     });
     if (a.menus.size === 1 && !a.menus.has("directory"))
       return { ...s, launches, flowRoutes, rows: [p, ...of(s, "roles").filter((r) => list(p.data.roles).includes(r.id))] };
@@ -3114,17 +4208,43 @@ var Workspace = (() => {
         return source && canSee(s, p, source);
       }).map((r) => r.id)
     );
-    const scopedTasks = of(s, "tasks").filter(
-      (r) => pageFor(s, p, r, a.menus) && (canSee(s, p, r) || exceptions.has(r.id))
-    );
-    const sources = new Set(scopedTasks.map((r) => r.data.source));
-    const reviewVersions = new Set([...sources].map((id2) => get(s, id2)).filter((r) => r?.kind === "office").map((r) => r.data.reviewVersion).filter(Boolean));
+    const scopedTasks = /* @__PURE__ */ new Map();
+    const sources2 = /* @__PURE__ */ new Set();
+    for (const task of of(s, "tasks")) {
+      const exception = exceptions.has(task.id);
+      if (!pageFor(s, p, task, a.menus) || !(exception || canSee(s, p, task))) continue;
+      if (task.owner !== id && !exception && !(task.status === "审批中" && candidates(s, task).some((user) => user.id === id))) {
+        const past = pastDecision(task, p, get(s, task.data.source));
+        if (past) {
+          if (past.history.length) scopedTasks.set(task.id, past);
+          continue;
+        }
+      }
+      scopedTasks.set(task.id, task);
+      sources2.add(task.data.source);
+    }
+    const endedContracts = new Set(of(s, "closing").filter((r) => r.status === "已办结" && r.data.type === "解除委托" && r.caseId && r.data.contract && get(s, r.data.contract)?.caseId === r.caseId).map((r) => r.data.contract));
+    const reviewVersions = new Set([...sources2].map((id2) => get(s, id2)).filter((r) => r?.kind === "office").map((r) => r.data.reviewVersion).filter(Boolean));
     return {
       ...s,
       launches,
       flowRoutes,
       rows: s.rows.flatMap((r) => {
         if (r.status === "已删除") return [];
+        if (r.kind === "contracts" && r.status === "履行中" && endedContracts.has(r.id))
+          r = { ...r, status: "已解除" };
+        if (r.status === "付款待核" && ["expenses", "shares", "deposits"].includes(r.kind)) {
+          const data = { ...r.data };
+          data.paymentFailure ||= data.voucher || "";
+          delete data.voucher;
+          delete data.paidDay;
+          r = { ...r, data };
+        }
+        if (r.kind === "dictionaries") {
+          if (a.menus.has("dictionaries")) return [r];
+          const items = JSON.parse(r.data.items).filter((i) => i.enabled);
+          return [{ ...r, owner: "", history: [], data: { code: r.data.code, items: JSON.stringify(items) } }];
+        }
         if (r.kind === "people" && r.id !== id && !a.menus.has("people"))
           return [
             {
@@ -3139,7 +4259,7 @@ var Workspace = (() => {
             }
           ];
         if (r.kind === "roles" && !a.menus.has("roles"))
-          return [{ ...r, history: [], data: { ...r.data, members: "", assignedMembers: "" } }];
+          return [{ ...r, history: [], data: { ...r.data, members: "", assignedMembers: "", excludedMembers: "" } }];
         if (["roles", "people", "departments", "rules", "flows"].includes(r.kind)) {
           if (r.kind === "rules" && !a.menus.has("rules") && !["已生效", "历史版本"].includes(r.status))
             return [];
@@ -3154,10 +4274,15 @@ var Workspace = (() => {
           return [visibleCheck(s, p, r)];
         }
         if (r.kind === "events" && !inbox.has(r.id)) return [];
-        if (r.kind === "intake" && sources.has(r.id) && issues(s, r).length)
+        if (privateDraft(r) && r.owner !== p.id) return [];
+        if (r.kind === "intake" && r.data.materials && !("contractFiles" in r.data))
+          r = { ...r, data: { ...r.data, ...intakeFiles(r.data) } };
+        if (["intake", "opinions", "seals", "letters"].includes(r.kind) && sources2.has(r.id) && issues(s, r).length)
           return [{ ...r, data: { ...r.data, conflictFlag: "需复核" } }];
-        if (r.kind === "tasks" && r.data.replacementUsers !== void 0 && !(exceptions.has(r.id) && allowed(s, p, "exceptions", "编辑"))) {
-          if (!scopedTasks.includes(r)) return [];
+        if (r.kind === "tasks") {
+          const task = scopedTasks.get(r.id);
+          if (!task) return [];
+          if (task !== r || r.data.replacementUsers === void 0 || exceptions.has(r.id) && allowed(s, p, "exceptions", "编辑")) return [task];
           const data = { ...r.data };
           delete data.replacementUsers;
           delete data.pendingSeats;
@@ -3165,7 +4290,7 @@ var Workspace = (() => {
           return [{ ...r, data }];
         }
         if (r.kind === "projectVersions" && reviewVersions.has(r.id)) return [r];
-        if (exceptions.has(r.id) || sources.has(r.id) || pageFor(s, p, r, a.menus) && canSee(s, p, r)) return [r];
+        if (exceptions.has(r.id) || sources2.has(r.id) || pageFor(s, p, r, a.menus) && canSee(s, p, r)) return [r];
         return [];
       })
     };
@@ -3179,17 +4304,31 @@ var Workspace = (() => {
     teams: "departments",
     teamsMulti: "departments",
     case: "intake",
+    adviser: "advisers",
     contract: "contracts",
     letter: "letters",
     client: "clients"
   };
   function writeForm(s, p, kind, v, id, recordId) {
+    if (kind === "intake" && "materials" in v) throw Error("请重新打开受案申请，在「合同上传」中单独上传合同附件");
     if (id && kind === "office") check(!get(s, id)?.data.projectId, "请在项目详情办理此审批");
     if (kind === "departments") check(p.data.accountManager === "是", "需要人员与组织管理权限");
     const spec = Object.hasOwn(specs, kind) && specs[kind];
     if (!spec || kind === "people") throw Error("请通过对应的管理页面办理");
     check(!id || get(s, id)?.kind === kind, "记录不存在或类型不符");
-    if (v.team && !access(s, p).all) check(list(p.data.teams).includes(v.team), "团队超出当前授权范围");
+    if (v.team) check(assignableTeams(s, p, kind).some((team2) => team2.id === v.team), "团队超出当前授权范围，请重新选择所属团队");
+    let mapPoint = {};
+    if (kind === "calendar") {
+      const { latitude, longitude, ...values } = v;
+      v = values;
+      if (latitude !== void 0 || longitude !== void 0) {
+        const valid = (value, bound) => typeof value === "string" && /^-?\d{1,3}(?:\.\d{1,16})?$/.test(value) && Math.abs(Number(value)) <= bound;
+        check(v.place?.trim() && valid(latitude, 90) && valid(longitude, 180), "日程地点或地图坐标无效");
+        mapPoint = { latitude, longitude, mapPlace: v.place };
+      } else if (id && get(s, id)?.data.place !== v.place) {
+        mapPoint = { latitude: "", longitude: "", mapPlace: "" };
+      }
+    }
     const fields = new Map(spec.fields.map((f) => [f.key, f]));
     for (const [key, value] of Object.entries(v)) {
       const f = fields.get(key);
@@ -3220,7 +4359,7 @@ var Workspace = (() => {
         check(/^\d{1,12}(?:\.\d{1,2})?$/.test(value), "金额必须是非负数，最多两位小数");
       if (["ratio", "tax", "rate"].includes(key))
         check(Number(value) >= 0 && Number(value) <= 100, "比例应在 0 至 100 之间");
-      if (f.options) check(f.options.includes(value), "选项无效：" + f.label);
+      if (f.options) check(formField(s, kind, f).options.includes(value) || !!id && get(s, id)?.data[key] === value, "选项已变更，请重新选择" + f.label);
       if (["number", "money"].includes(f.type || ""))
         check(Number.isFinite(Number(value)) && Math.abs(Number(value)) < 1e12, "数值超出范围");
       if (f.type && refs[f.type])
@@ -3234,7 +4373,7 @@ var Workspace = (() => {
     }
     if (kind === "imports")
       check(!of(s, "imports").some((r) => r.id !== id && r.status !== "已删除" && r.data.type === v.type && r.data.oldNo === v.oldNo), "该类型的原台账编号已经存在");
-    return save(s, p, kind, v, id, recordId);
+    return save(s, p, kind, { ...v, ...mapPoint }, id, recordId);
   }
   function sealLibraryAccess(s, user, write) {
     const p = actor(s, user);
@@ -3243,16 +4382,24 @@ var Workspace = (() => {
   }
   function sealOriginal(s, user, id) {
     const p = actor(s, user), r = get(s, id);
-    check(r?.kind === "seals" && canSee(s, p, r) && allowed(s, p, "seals", "编辑") && canOperate(s, p, "admin"), "无权用印");
+    check(r && ["seals", "letters"].includes(r.kind) && canSee(s, p, r) && allowed(s, p, r.kind, "编辑") && canOperate(s, p, "admin"), "无权用印");
     check(r.status === "待签发" && r.data.sealMode === "图片盖章", "合同尚未批准或已完成用印");
     return { materials: r.data.materials, category: r.data.seal || "" };
   }
+  function opinionAccess(s, user) {
+    check(allowed(s, actor(s, user), "opinions", "编辑"), "无权申请合同审查意见书");
+    return true;
+  }
   function execute(s, id, module, c, recordId) {
     liveIntakeStores.add(s);
+    if (recordId) beginCommand(s, recordId);
     const p = actor(s, id), v = c.values || {}, r = get(s, c.id || "");
     const pages2 = groups.find((g) => g.id === module)?.pages.map((q) => q.key) || [];
     const menu = (key) => pages2.includes(key) && access(s, p).menus.has(key);
-    if (c.type === "distribute") {
+    if (c.type === "dictionary") {
+      check(menu("dictionaries"), "无权维护字典");
+      saveDictionary(s, p, v, c.action === "新增字典");
+    } else if (c.type === "distribute") {
       check(menu("shares"), "没有分配权限");
       distribute(s, p, v, c.lines || []);
     } else if (c.type === "party") {
@@ -3268,18 +4415,23 @@ var Workspace = (() => {
       const kind = c.kind || "";
       check(menu(kind), "没有此模块的权限");
       check(kind !== "flows" || (v.process || r?.data.process) !== "受案", "请从受案审批设计维护受案流程");
-      const result = writeForm(s, p, kind, v, c.id, kind === "departments" ? recordId : void 0);
-      if (kind === "roles")
-        result.data.assignedMembers = join(
-          list(v.members).filter((person2) => !list(get(s, person2)?.data.accountRoles).includes(result.id))
-        );
-      bindBusinessAnswers(s, result, c.form, !!c.send);
-      if (c.send) submit(s, p, result);
+      if (c.id) check(r && r.kind === kind && canSee(s, p, r, "编辑") && allowed(s, p, kind, "编辑"), "无权编辑该记录");
+      const result = writeForm(s, p, kind, r ? mergeEdit(r, v, c.original) : v, c.id, kind === "departments" ? recordId : void 0);
+      if (kind === "roles" && v.members !== void 0) {
+        const defaults = of(s, "people").filter((person2) => list(person2.data.accountRoles).includes(result.id)).map((person2) => person2.id);
+        const next = reconcileRoleSelection(list(v.members), list(result.data.assignedMembers), defaults, list(result.data.excludedMembers));
+        result.data.assignedMembers = join(next.direct);
+        result.data.excludedMembers = join(next.excluded);
+      }
+      const send = !!c.send && !(kind === "office" && result.data.type === "工作日志");
+      bindBusinessAnswers(s, result, c.form, send);
+      if (send) submit(s, p, result);
     } else if (c.type === "action") {
       if (!r) throw Error("记录不存在");
+      check(r.kind !== "dictionaries", "请通过字典管理维护选项");
       const action = c.action || "";
       check(r.kind !== "office" || !r.data.projectId || action === "撤回", "请在项目详情办理此审批");
-      const deposit = ["登记收押", "登记减免", "收取归档保证金"].includes(action) && menu("deposits") && r.kind === "intake" && canOperate(s, p, "finance");
+      const deposit = ["登记收押", "登记减免", "收取归档保证金", "结清历史押金"].includes(action) && menu("deposits") && r.kind === "intake" && canSee(s, p, r, "编辑", "deposits") && canOperate(s, p, "finance");
       if (r.kind === "tasks" && !canSee(s, p, r)) {
         const source = get(s, r.data.source);
         check(source && canSee(s, p, source), "无权办理该任务");
@@ -3287,6 +4439,11 @@ var Workspace = (() => {
       const permits = pages2.some(
         (pg) => menu(pg) && (pg === r.kind || ["tasks", "intake", "letters", "seals", "archives"].includes(r.kind) && projected(s, p, pg).some((x) => x.id === r.id)) && buttons(s, p, r, pg).includes(action)
       );
+      if (action === "确认阅读" && r.kind === "notices") {
+        check(permits && canSee(s, p, r), "无权阅读该公告");
+        const ids = of(s, "events").filter((event) => event.data.source === r.id && canSee(s, p, event)).map((event) => event.id);
+        return { ...s, personalReads: [r.id, ...ids] };
+      }
       const specialDelete = action === "删除" && (r.kind === "checks" && menu("conflicts") || r.kind === "applications" && menu("launch"));
       check(deposit || permits || specialDelete, "当前记录不允许此操作");
       check(r.kind !== "people", "请从人员管理修改账号");
@@ -3319,7 +4476,13 @@ var Workspace = (() => {
       recordConflictCheck(s, p, v);
     } else if (c.type === "read") {
       check(menu("messages"), "无消息权限");
-      for (const n of noticeRows(s, p)) if (!c.id || c.id === n.id) markRead(s, p, n);
+      const reads = /* @__PURE__ */ new Set();
+      for (const n of noticeRows(s, p)) if (!c.id || c.id === n.id) {
+        reads.add(n.id);
+        if (n.kind === "events" && get(s, n.data.source)?.kind === "notices") reads.add(n.data.source);
+        markRead(s, p, n);
+      }
+      return { ...s, personalReads: [...reads] };
     } else if (c.type === "import") {
       check(menu("imports") && allowed(s, p, "imports", "配置") && allowed(s, p, "imports", "编辑"), "无权导入台账");
       check(c.lines?.length && c.lines.length <= 500, "请提供 1 至 500 行台账");
@@ -3344,14 +4507,20 @@ var Workspace = (() => {
       intake: ["案件", "caseNo"],
       contracts: ["合同", "oldNo"],
       letters: ["公函", "issuedNo"],
+      seals: ["用印", "issuedNo"],
       archives: ["档案", "archiveNo"]
     };
     return s.rows.flatMap((r) => {
-      if (r.status === "已删除") return [];
+      if (r.status === "已删除") return r.kind === "intake" && r.data.intakeNo ? ["案件	" + r.data.intakeNo] : [];
       if (r.kind === "imports") return [r.data.type + "	" + r.data.oldNo];
       const target = historical[r.kind];
-      return target ? [r.data.oldNo, r.data[target[1]]].filter(Boolean).map((no) => target[0] + "	" + no) : [];
+      return target ? [...new Set([r.data.oldNo, r.data.intakeNo, r.data[target[1]]].filter(Boolean))].map((no) => target[0] + "	" + no) : [];
     });
+  }
+  function ledgerScope(s, id, module, page) {
+    const p = actor(s, id);
+    check(groups.some((g) => g.id === module && g.pages.some((pg) => pg.key === page)) && access(s, p).menus.has(page), "无权访问此页面");
+    return { ...pageScope(s, p, page), teams: list(p.data.teams) };
   }
   function query(source, id, module, q, delivered, configAudit) {
     const s = indexedQueryStore(source);
@@ -3366,8 +4535,17 @@ var Workspace = (() => {
       check(allowed(s, p, page, "编辑") && allowed(s, p, page, "配置"), "无权导入台账");
       return {
         occupied: importNumbers(s),
+        ...q.caseDirectory === "yes" ? {
+          lawyers: Object.fromEntries(of(s, "people").filter((user) => user.status === "启用").map((user) => [user.data.account, user.id])),
+          teams: Object.fromEntries(assignableTeams(s, p).map((team2) => [team2.title, team2.id]))
+        } : {},
         cases: of(s, "intake").filter((r) => r.data.caseNo && canSee(s, p, r)).map((r) => ({ id: r.id, number: r.data.caseNo }))
       };
+    }
+    if (page === "firmAnalytics" || page === "lawyerAnalytics") {
+      check(!q.intent, "请通过统计分析页面查看数据");
+      check(!q.months || ["3", "6", "12"].includes(q.months), "请选择有效的统计期间");
+      return analytics(s, p, page, q.months === "3" ? 3 : q.months === "12" ? 12 : 6);
     }
     if (page === "business" || page === "financial") {
       const scoped2 = indexedQueryStore(view(s, id, delivered));
@@ -3411,7 +4589,11 @@ var Workspace = (() => {
     }
     const audit = page === "audit" ? [...auditRows(scoped, p), ...auditRows(s, p, s.rows.filter((r) => r.status === "已删除")), ...(configAudit || []).filter((r) => access(s, p).menus.has(r.kind) || list(p.data.roles).includes("auditrole"))].sort((a, b) => b.data.at.localeCompare(a.data.at)) : void 0;
     if (q.intent === "list" || q.intent === "export") {
-      const rows = filterLedger(scoped, p, page, audit || ledgerRows(scoped, p, page), page === "office" && q.format === "summary" ? { ...q, type: "工作日志" } : q);
+      const rows = filterLedger(scoped, p, page, audit || ledgerRows(page === "deposits" ? s : scoped, p, page, q.fund === "归档保证金" ? "归档保证金" : "公函押金"), page === "office" && q.format === "summary" ? { ...q, type: "工作日志" } : q);
+      if (page === "cases") for (const c of rows) {
+        c.data.depositState = depositState(s, c.id);
+        c.data.cashReceived = amountOf(caseMoney(s, c.id).fee);
+      }
       if (q.intent === "export") {
         check(allowed(s, p, page, "导出"), "无权导出台账");
         if (q.format === "summary" && page === "contracts")
@@ -3435,7 +4617,7 @@ var Workspace = (() => {
       const size = Number(q.pageSize || 8), index = Number(q.current || 1);
       check(Number.isSafeInteger(size) && size >= 1 && size <= 100 && Number.isSafeInteger(index) && index >= 1, "分页参数无效");
       const current = Math.min(index, Math.max(1, Math.ceil(rows.length / size)));
-      const fundBalances = page === "deposits" ? Object.fromEntries(of(scoped, "intake").filter((c) => c.data.caseNo && canSee(s, p, c)).map((c) => {
+      const fundBalances = page === "deposits" ? Object.fromEntries(of(scoped, "intake").filter((c) => c.data.caseNo && canSee(s, p, c, void 0, "deposits")).map((c) => {
         const { held, paid, reserved, available } = caseMoney(s, c.id, "", "9999", q.fund === "归档保证金" ? "归档保证金" : "公函押金");
         return [c.id, { held, paid, reserved, available }];
       })) : void 0;

@@ -1,3 +1,4 @@
+import { assignableTeams } from '../domain/model'
 import { RecordDrawer, RecordSections } from './RecordLayout'
 import { RecordHeader } from './RecordHeader'
 import { DateField } from '../DateField'
@@ -10,6 +11,7 @@ import { day } from '../domain/format'
 import { projectCommand, projectRows, projectTemplates, projectMembers } from '../domain/projects'
 import { optionsFor, UploadField } from './fields'
 import { useDemo } from './context'
+import { dictionaryOptions } from '../domain/dictionaries'
 
 export interface ProjectDialog { action:string; target?:Row; project?:Row; caseId?:string }
 type Option = {value:string;label:string}
@@ -29,25 +31,25 @@ export function ProjectForm({dialog:d,close,onCreated}:{dialog:ProjectDialog;clo
   const choose=(key:string,name:string,rows:Row[],optional=false)=>field(key,name,{options:options(rows),optional})
   const title=field('title','名称'),content=field('content','说明',{type:'long'}),note=field('note','办理说明',{type:'long'})
   const due=field('due','截止日期',{type:'date'}),assignee=choose('assignee','负责人',members)
-  const team=choose('team','主办团队',of(s,'departments').filter(r=>r.status==='启用' && r.data.type==='办案团队' && (access(s,p).all || list(p.data.teams).includes(r.id))))
+  const team=choose('team','主办团队（留空为个人办理）',assignableTeams(s,p,'projects'),true)
   const roster=[choose('lead','项目负责人',people),choose('reviewer','项目复核人',people,true),
     field('members','协办成员（可跨团队）',{type:'multiple',options:options(people),optional:true}),select('secret','保密级别',['普通','密件'])]
   const taskFields=[title,choose('stageId','所属阶段',stages),assignee,choose('reviewer','任务复核人',members,true),due,select('priority','优先级',['普通','紧急']),{...content,optional:true}]
   const fields:Record<string,Field[]>={
-    建立项目:[choose('caseId','关联已受理案件',cases,true),title,select('type','阶段模板',Object.keys(projectTemplates)),field('client','客户／委托方'),field('scope','委托范围',{type:'long'}),team,...roster,field('start','开始日期',{type:'date'}),due,field('budget','费用预算（元）')],
-    编辑立项资料:[title,field('client','客户／委托方'),field('scope','委托范围',{type:'long'}),field('start','开始日期',{type:'date'}),due,field('budget','费用预算（元）')],
+    建立项目:[choose('caseId','关联已受理案件',cases,true),title,select('type','阶段模板',Object.keys(projectTemplates)),field('client','客户／委托方'),field('scope','委托范围',{type:'long'}),team,...roster,field('start','开始日期',{type:'date'}),{...due,optional:true},field('budget','费用预算（元）')],
+    编辑立项资料:[title,field('client','客户／委托方'),field('scope','委托范围',{type:'long'}),field('start','开始日期',{type:'date'}),{...due,optional:true},field('budget','费用预算（元）')],
     维护成员:roster,新增阶段:[title,assignee,due],编辑阶段:[title,assignee,due],分派任务:taskFields,调整任务:taskFields,
     等待补件:[{...note,name:'待补材料'}],退回任务:[{...note,name:'退回原因'}],取消任务:[{...note,name:'取消原因'}],
     登记工时:[choose('taskId','项目任务',project?projectRows(s,project.id,'projectWork').filter(r=>r.status!=='已取消' && [r.data.assignee,r.data.reviewer].includes(p.id)):[]),
       field('worked','工作日期',{type:'date'}),field('hours','工时（小时）'),content],
-    新增材料:[title,select('category','材料类别',['客户材料','证据','工作底稿','交付成果']),choose('stageId','所属阶段',stages,true),select('required','结项前必须收齐',['是','否'])],
+    新增材料:[title,select('category','材料类别',dictionaryOptions(s,'projectDocs.category')),choose('stageId','所属阶段',stages,true),select('required','结项前必须收齐',['是','否'])],
     上传版本:[select('edition','版本类型',['初稿','复核稿','定稿']),field('materials','版本文件',{type:'files'}),
       ...(project?.caseId && access(s,p).menus.has('files')?[select('file','同时存入案件电子卷宗',['否','是'])]:[]),{...note,name:'版本说明',optional:true}],
     登记交付:[field('recipient','接收人／单位'),field('delivered','交付日期',{type:'date'})],
     记录沟通:[title,field('contact','沟通对象'),content],登记风险:[title,content,assignee,due],关闭风险:[{...note,name:'处置结果'}],
     申请变更:[title,{...content,name:'变更原因及影响'},field('newScope','变更后委托范围',{type:'long'}),field('newDue','变更后截止日',{type:'date'}),field('newBudget','变更后预算（元）')],
     登记合同:[title,field('amount','合同应收（元）'),field('installment','合同期次'),{...due,name:'计划收款日'}],
-    新增报销:[title,select('type','费用类别',['差旅','诉讼垫付','办公','其他']),field('amount','报销金额（元）'),field('materials','费用票据',{type:'files'})],
+    新增报销:[title,select('type','费用类别',dictionaryOptions(s,'expenses.type')),field('amount','报销金额（元）'),field('materials','费用票据',{type:'files'})],
     重提变更:[note],申请结项:[{...note,name:'结项说明及未结款项安排'}],项目归档:[field('location','归档位置／编号'),choose('handover','移交人',members),{...note,optional:true}],
   }
   function caseDefaults(id:string) {
@@ -56,8 +58,8 @@ export function ProjectForm({dialog:d,close,onCreated}:{dialog:ProjectDialog;clo
       members:list(c.data.assistants),secret:c.data.secret==='密案'?'密件':'普通'})
   }
   useEffect(()=>{
-    const defaults:Record<string,unknown>={type:action==='新增报销'?'差旅':'专项服务',start:day(),worked:day(),delivered:day(),assignee:project?.data.lead || p.id,
-      lead:p.id,team:list(p.data.teams)[0],secret:'普通',priority:'普通',required:'是',category:'客户材料',edition:'初稿',file:'否',budget:'0',handover:p.id,
+    const defaults:Record<string,unknown>={type:action==='新增报销'?dictionaryOptions(s,'expenses.type')[0]:'专项服务',start:day(),worked:day(),delivered:day(),assignee:project?.data.lead || p.id,
+      lead:p.id,team:'',secret:'普通',priority:'普通',required:'是',category:dictionaryOptions(s,'projectDocs.category')[0],edition:'初稿',file:'否',budget:'0',handover:p.id,
       reviewer:action==='分派任务' && project?.data.reviewer!==project?.data.lead?project?.data.reviewer:undefined,stageId:stages[0]?.id,newDue:project?.data.due,newBudget:project?.data.budget,newScope:project?.data.scope}
     if(action==='编辑立项资料' && project) Object.assign(defaults,{...project.data,title:project.title,client:partyLinks(project,'client').map(link=>link.id?'@client:'+link.id:link.name)})
     if(action==='维护成员' && project) Object.assign(defaults,{...project.data,members:list(project.data.members)})

@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import { computed, getCurrentInstance, onMounted, ref } from 'vue'
+import { matchesPreview, opinionPositionStyle, placeOpinion, readPosition, type OpinionPosition, type OpinionPreview } from '../../../../web/src/domain/opinion'
+import { previewOpinion } from '../../platform/api'
+
+const props = defineProps<{ source:string; value:string; record?:string }>()
+const emit = defineEmits<{ change:[value:string] }>()
+const owner = getCurrentInstance()?.proxy
+const saved = computed(()=>readPosition(props.value,props.source))
+const preview = ref<OpinionPreview>()
+const position = ref<OpinionPosition>()
+const marker = computed(()=>position.value ? opinionPositionStyle(position.value) : {})
+const failed = ref('')
+const busy = ref(false)
+const ready = ref(false)
+const page = ref(saved.value?.page || 0)
+async function load(next:number) {
+  if (!props.source || busy.value) return
+  busy.value = true
+  ready.value = false
+  failed.value = ''
+  page.value = next
+  preview.value = undefined
+  const previous = saved.value
+  if (!props.record) emit('change','')
+  try {
+    const p = await previewOpinion(props.source,next,props.record)
+    const matches = matchesPreview(previous,p)
+    if (props.record && !matches) throw Error('版面或用章已变更，请退补后由申请人重新确认位置。')
+    preview.value = p
+    position.value = matches ? previous : placeOpinion(props.source,p)
+    if (matches && !props.record) emit('change',JSON.stringify(previous))
+  } catch (e) { failed.value=(e as Error).message }
+  finally { busy.value=false }
+}
+onMounted(()=>load(page.value))
+function move(x:number,y:number) {
+  if (!preview.value || props.record || !ready.value) return
+  position.value=placeOpinion(props.source,preview.value,x,y)
+  emit('change','')
+}
+function tap(e:any) {
+  if (props.record || !ready.value) return
+  const point=e.changedTouches?.[0] || e
+  const x=point.clientX ?? e.detail.x
+  const y=point.clientY ?? e.detail.y
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  uni.createSelectorQuery().in(owner).select('.opinion-sheet').boundingClientRect(rect=>{
+    if (!rect || Array.isArray(rect) || !rect.width || !rect.height) return
+    move((x-rect.left)/rect.width,(y-rect.top)/rect.height)
+  }).exec()
+}
+function nudge(x:number,y:number) {
+  const pos=position.value
+  if (pos) move(pos.left+pos.width/2+x/100,pos.top+pos.height/2+y/100)
+}
+function confirm() {
+  if (ready.value && position.value) emit('change',JSON.stringify(position.value))
+}
+</script>
+<template>
+  <view class="opinion-wrap">
+    <text v-if="!source" class="row-meta">上传原件后，默认显示末页。</text>
+    <text v-else-if="busy" class="row-meta">正在生成预览…</text>
+    <view v-else-if="failed">
+      <text class="field-error">{{ failed }}</text>
+      <button class="link" @tap="load(page)">重新预览</button>
+    </view>
+    <view v-else-if="preview && position">
+      <view class="opinion-bar">
+        <button v-if="!record" class="link" :disabled="preview.page<=1" @tap="load(preview.page-1)">上一页</button>
+        <text>第 {{ preview.page }} / {{ preview.pages }} 页</text>
+        <button v-if="!record" class="link" :disabled="preview.page>=preview.pages" @tap="load(preview.page+1)">下一页</button>
+      </view>
+      <text class="row-meta">{{ preview.sealName }}{{ record ? '' : ' · 轻点文书定位，点箭头微调' }}</text>
+      <view class="opinion-sheet" @tap="tap">
+        <image class="opinion-image" :src="'data:image/png;base64,'+preview.image" mode="widthFix" @load="ready=true" @error="failed='预览图片加载失败'"/>
+        <view v-if="ready" class="opinion-marker" :style="marker">盖章</view>
+      </view>
+      <view v-if="!record && ready">
+        <view class="opinion-bar">
+          <button class="secondary" aria-label="向左" @tap="nudge(-1,0)">←</button>
+          <button class="secondary" aria-label="向上" @tap="nudge(0,-1)">↑</button>
+          <button class="secondary" aria-label="向下" @tap="nudge(0,1)">↓</button>
+          <button class="secondary" aria-label="向右" @tap="nudge(1,0)">→</button>
+        </view>
+        <button class="secondary" :disabled="!!saved" @tap="confirm">{{ saved ? '位置已确认' : '确认盖章位置' }}</button>
+      </view>
+    </view>
+  </view>
+</template>
+<style scoped>
+.opinion-wrap { font-size:14px; }
+.opinion-bar { display:flex; flex-direction:row; justify-content:space-between; align-items:center; gap:8px; margin:6px 0; }
+.opinion-bar button { flex:1; min-height:38px; margin:0; }
+.opinion-sheet { position:relative; margin:10px 0; border:1px solid var(--line); }
+.opinion-image { display:block; width:100%; }
+.opinion-marker { position:absolute; pointer-events:none; box-sizing:border-box; display:flex; align-items:center; justify-content:center;
+  font-size:11px; color:#b51f2c; background:rgba(219,38,52,.09); border:1.5px dashed #ce2630; border-radius:50%; }
+</style>

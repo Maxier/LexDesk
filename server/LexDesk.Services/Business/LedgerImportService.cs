@@ -10,8 +10,8 @@ namespace LexDesk.Services.Business;
 internal sealed class LedgerImportService(ILedgerImportRepository batches, IWorkspaceRepository repository, IWorkspaceService workspace)
     : ILedgerImportService
 {
-    private Task<JsonElement> Access(Account actor, CancellationToken ct) => workspace.QueryAsync(actor, "settings",
-        new() { ["page"] = "imports", ["intent"] = "preview" }, ct);
+    private Task<JsonElement> Access(Account actor, CancellationToken ct, bool caseDirectory = false) => workspace.QueryAsync(actor, "settings",
+        new() { ["page"] = "imports", ["intent"] = "preview", ["caseDirectory"] = caseDirectory ? "yes" : "no" }, ct);
 
     public async Task<IReadOnlyList<ImportBatchSummary>> RecentAsync(Account actor, CancellationToken ct)
     {
@@ -26,15 +26,15 @@ internal sealed class LedgerImportService(ILedgerImportRepository batches, IWork
             ?? throw new ApplicationFault(FaultKind.NotFound, "找不到该批次的原始文件");
     }
 
-    public async Task<byte[]> TemplateAsync(Account actor, CancellationToken ct)
+    public async Task<byte[]> TemplateAsync(Account actor, bool casesOnly, CancellationToken ct)
     {
         await Access(actor, ct);
-        return LedgerWorkbook.Template();
+        return LedgerWorkbook.Template(casesOnly);
     }
 
-    public async Task<ImportBatch> PreviewAsync(Account actor, string filename, Stream workbook, CancellationToken ct)
+    public async Task<ImportBatch> PreviewAsync(Account actor, string filename, Stream workbook, bool casesOnly, CancellationToken ct)
     {
-        var scope = await Access(actor, ct);
+        var scope = await Access(actor, ct, casesOnly);
         string name = Path.GetFileName(filename);
         if (name.Length > 200 || !name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || workbook.Length is 0 or > 5_242_880)
             throw new ApplicationFault(FaultKind.InvalidInput, "请上传 5 MB 以内的 .xlsx 文件");
@@ -49,7 +49,9 @@ internal sealed class LedgerImportService(ILedgerImportRepository batches, IWork
             cases[item.GetProperty("number").GetString()!] = id;
             cases[id] = id;
         }
-        var rows = LedgerWorkbook.Read(buffer, occupied, cases);
+        var lawyers = casesOnly ? scope.GetProperty("lawyers").Deserialize<Dictionary<string,string>>() : null;
+        var teams = casesOnly ? scope.GetProperty("teams").Deserialize<Dictionary<string,string>>() : null;
+        var rows = LedgerWorkbook.Read(buffer, occupied, cases, casesOnly, lawyers, teams);
         buffer.Position = 0;
         var hash = Convert.ToHexString(await SHA256.HashDataAsync(buffer, ct));
         return await batches.StageAsync(actor.FirmId, actor.Id, name, hash, buffer.ToArray(), rows, ct);
@@ -71,20 +73,15 @@ internal sealed class LedgerImportService(ILedgerImportRepository batches, IWork
         if (staged.CommittedAt.HasValue) return staged;
         if (staged.Rows.Any(r => r.Error != ""))
             throw new ApplicationFault(FaultKind.InvalidInput, "请修正标红的行后重新上传，当前批次未入账");
-        var lines = staged.Rows.Select(r => new
+        var lines = staged.Rows.Select(r => new Dictionary<string,string>(r.CaseFields ?? [])
         {
-            excelRow = r.RowNo.ToString(),
-            type = r.EntryType,
-            oldNo = r.OriginalNo,
-            title = r.Title,
-            amount = r.Amount,
-            expected = r.Expected,
-            caseId = r.CaseId ?? "",
-            note = r.Note,
-            mapping = $"{staged.FileName} · 第 {r.RowNo} 行"
+            ["excelRow"] = r.RowNo.ToString(), ["type"] = r.EntryType,
+            ["oldNo"] = r.OriginalNo, ["title"] = r.Title, ["amount"] = r.Amount,
+            ["expected"] = r.Expected, ["caseId"] = r.CaseId ?? "", ["note"] = r.Note,
+            ["mapping"] = $"{staged.FileName} · 第 {r.RowNo} 行"
         });
         var payload = JsonSerializer.Serialize(new { type = "import", lines });
-        var mutation = new Mutation(batch, actor.Id, "xlsx:" + batch, "settings", "Excel 台账导入", null, batch);
+        var mutation = new Mutation(batch, actor.Id, "xlsx:" + batch, "settings", "Excel 台账导入", ImportBatchId: batch);
         await repository.ExecuteAsync(actor.FirmId, mutation, snapshot =>
             JsonNode.Parse(WorkspaceService.Run(snapshot, actor.Id, "execute", payload, "settings"))!.AsObject(), ct);
         return await Find(actor, batch, ct);

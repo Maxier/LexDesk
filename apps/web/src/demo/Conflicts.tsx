@@ -5,7 +5,7 @@ import { readReview, reviewRules, type ReviewStep } from '../domain/conflictRevi
 import { recordConflictCheck, visibleCheck } from '../domain/workspace'
 import { join, list, type Row } from './catalog'
 import { useDemo } from './context'
-import { access, canSee, get, label, mayRemove, of } from './model'
+import { allowed, canSee, get, label, mayRemove, of } from './model'
 import { RecordDrawer, RecordSections } from './RecordLayout'
 import { RecordHeader } from './RecordHeader'
 import './conflicts.css'
@@ -56,8 +56,8 @@ export function Conflicts() {
   const [busy,setBusy] = useState(false)
   const [search,setSearch] = useState('')
   const [detailId,setDetailId] = useState('')
-  const reviewer = access(s,p).ops.has('审批')
-  const prior = of(s,'checks').filter(r=>r.owner===p.id || reviewer)
+  const reviewer = allowed(s,p,'conflicts','审批')
+  const prior = of(s,'checks').filter(r=>canSee(s,p,r))
   const cases = of(s,'intake').filter(r=>canSee(s,p,r))
   const initialCase = cases.find(c=>c.id===query.get('source'))
   const options = of(s,'clients').filter(c=>canSee(s,p,c)).map(c=>({value:c.title,label:c.title}))
@@ -78,6 +78,7 @@ export function Conflicts() {
   }
   return <div className="ledger-page">
     <Card title={<Space><SafetyCertificateOutlined/>受案前主体检索</Space>}>
+      <p>律师可在提交前自主检索。提交受案审批时，系统会按申请中的当事人自动复查。</p>
       <Form form={form} layout="vertical" disabled={busy} initialValues={{...parties(initialCase),source:initialCase?.id}}
         onValuesChange={()=>{setSearchKey('');pendingSearch.current=''}} onFinish={run}>
         <div className="form-grid">

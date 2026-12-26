@@ -29,6 +29,7 @@ public static class RepositoryRegistration
         services.AddScoped<IFormRepository, FormRepository>();
         services.AddScoped<IFlowRepository, FlowRepository>();
         services.AddSingleton<IFileObjectStore, Business.MinioFileStore>();
+        services.AddHostedService<Business.AttachmentWorker>();
         services.AddSingleton<IDatabaseMaintenance, DatabaseMaintenance>();
         services.AddScoped<ILedgerImportRepository, Business.LedgerImportRepository>();
         services.AddScoped<IArchiveLoanRepository, Business.ArchiveLoanRepository>();

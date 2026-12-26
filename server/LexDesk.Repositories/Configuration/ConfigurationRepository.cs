@@ -40,9 +40,5 @@ internal sealed class ConfigurationRepository(ISqlSugarClient db) : IConfigurati
             VALUES (@FirmId,@Id,@DisplayName,@action,@targetId,@revision,CAST(@prior AS jsonb),CAST(@next AS jsonb))
             """, new { actor.FirmId, actor.Id, actor.DisplayName, action, targetId, revision,
                 prior = System.Text.Json.JsonSerializer.Serialize(before), next = System.Text.Json.JsonSerializer.Serialize(after) });
-        await db.Ado.ExecuteCommandAsync("""
-            INSERT INTO oa_workspace(firm_id,revision) VALUES(@FirmId,1)
-            ON CONFLICT(firm_id) DO UPDATE SET revision=oa_workspace.revision+1
-            """,new { actor.FirmId });
     }
 }

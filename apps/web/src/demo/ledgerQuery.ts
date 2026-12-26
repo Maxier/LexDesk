@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { groups, pages, type Data, type Row, type Store } from './catalog'
-import { request } from './live'
+import { ApiError, request } from './live'
 import type { contractSummary } from '../domain/ledger'
 
 function route(page: string) {
@@ -26,7 +26,7 @@ export function useLedgerPage(live: boolean, page: string, criteria: Data, store
   const [cursor, setCursor] = useState({ key, page: 1, size: 8 })
   const current = cursor.key === key ? cursor.page : 1
   const requestKey = JSON.stringify([key, current, cursor.size])
-  const [result, setResult] = useState<{requestKey?: string; fund?:string;fundBalances?:Record<string,{held:number;paid:number;reserved:number;available:number}>; rows:Row[]; total:number; loading:boolean; error:string; current:number; summary?:ReturnType<typeof contractSummary>}>(
+  const [result, setResult] = useState<{requestKey?: string; forbidden?: boolean; fund?:string;fundBalances?:Record<string,{held:number;paid:number;reserved:number;available:number}>; rows:Row[]; total:number; loading:boolean; error:string; current:number; summary?:ReturnType<typeof contractSummary>}>(
     { rows: [], total: 0, loading: true, error: '', current: 1 })
   useEffect(() => {
     if (!live) return
@@ -41,8 +41,13 @@ export function useLedgerPage(live: boolean, page: string, criteria: Data, store
         const updated = await response.json()
         if (!controller.signal.aborted) setResult({ ...updated, requestKey, loading: false, error: '' })
       } catch (error) {
-        if (!controller.signal.aborted)
-          setResult({ rows: [], total: 0, current: 1, loading: false, error: (error as Error).message })
+        if (!controller.signal.aborted) {
+          setResult({
+            rows: [], total: 0, current: 1, loading: false,
+            forbidden: error instanceof ApiError && error.status === 403,
+            error: (error as Error).message,
+          })
+        }
       }
     }, 120)
     return () => {
@@ -52,6 +57,7 @@ export function useLedgerPage(live: boolean, page: string, criteria: Data, store
   }, [live, page, query, current, cursor.size, store, requestKey])
   return {
     ...result,
+    checkingAccess: live && !result.requestKey && result.loading,
     ready: !live || (result.requestKey === requestKey && !result.loading),
     pageSize: cursor.size,
     paginate: (page: number, size: number) => setCursor({ key, page, size }),

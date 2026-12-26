@@ -1,0 +1,145 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import type { Row } from '../../business'
+import { appointments, conflicts, shiftDay, shortDay } from '../../desk'
+import { chineseDate } from '../../chineseCalendar'
+import DeskIcon from './DeskIcon.uvue'
+import { eventStyle, moveMonth, weekdayOf } from '../../universe'
+import CalendarGrid from './CalendarGrid.uvue'
+const props = defineProps<{ rows:Row[]; cases:Row[]; date:string; today:string; right:number; canCreate:boolean; canMessage:boolean; single:boolean }>()
+const emit = defineEmits<{ select:[date:string]; single:[value:boolean]; messages:[]; create:[]; open:[row:Row,date:string]; matter:[row:Row] }>()
+const selectedDay = computed(() => chineseDate(props.date))
+const weekday = computed(() => weekdayOf(props.date))
+const lunar = computed(() => [selectedDay.value.fullLunar,...selectedDay.value.festivals,selectedDay.value.dutyLabel].filter(Boolean).join(' · '))
+const agenda=computed(()=>appointments(props.rows,props.date))
+const events=computed(()=>agenda.value.map(row=>({row,...eventStyle(row.data.type)})))
+const overlaps = computed(() => conflicts(agenda.value))
+const linked = computed(() => new Map(props.cases.map(c => [c.id,c])))
+function move(direction:number) {
+  emit('select',props.single?shiftDay(props.date,direction):moveMonth(props.date,direction))
+}
+async function eventOptions(row:Row,date:string){
+  if(swiped)return
+  const items=['查看日程']
+  const linkedCase=linked.value.get(row.caseId)
+  if(linkedCase)items.push('查看案件')
+  if(row.data.place)items.push('复制地点')
+  // #ifdef MP-WEIXIN
+  if(hasMapPoint(row))items.push('导航')
+  // #endif
+  try {
+    const {tapIndex}=await uni.showActionSheet({itemList:items})
+    const chosen=items[tapIndex]
+    if(chosen==='查看日程')emit('open',row,date)
+    if(chosen==='查看案件' && linkedCase)emit('matter',linkedCase)
+    if(chosen==='复制地点')uni.setClipboardData({data:row.data.place})
+    // #ifdef MP-WEIXIN
+    if(chosen==='导航')navigate(row)
+    // #endif
+  } catch { /* dismissed */ }
+}
+// #ifdef MP-WEIXIN
+function hasMapPoint(r: Row) {
+  const {place,mapPlace,latitude,longitude} = r.data
+  return !!place && place === mapPlace && !!latitude && !!longitude &&
+    Math.abs(Number(latitude)) <= 90 && Math.abs(Number(longitude)) <= 180
+}
+function navigate(r: Row) {
+  uni.openLocation({
+    latitude:Number(r.data.latitude), longitude:Number(r.data.longitude), name:r.data.place, address:r.data.place,
+    fail:()=>uni.showToast({title:'地图未打开，可复制地点',icon:'none'})
+  })
+}
+// #endif
+type CalendarTouch = {clientX:number;clientY:number}
+type GestureEvent = {touches:ArrayLike<CalendarTouch>;changedTouches:ArrayLike<CalendarTouch>}
+let start: CalendarTouch | undefined
+let swiped=false
+let release: ReturnType<typeof setTimeout> | undefined
+function startSwipe(e:GestureEvent) {
+  clearTimeout(release)
+  swiped=false
+  start=e.touches.length===1?{clientX:e.touches[0].clientX,clientY:e.touches[0].clientY}:undefined
+}
+function endSwipe(e:GestureEvent) {
+  const origin=start
+  start=undefined
+  if (!origin || e.touches.length || e.changedTouches.length!==1) return
+  const dx=e.changedTouches[0].clientX-origin.clientX
+  const dy=e.changedTouches[0].clientY-origin.clientY
+  if (Math.abs(dx)<48 || Math.abs(dx)<1.4*Math.abs(dy)) return
+  swiped=true
+  move(dx<0?1:-1)
+  release=setTimeout(()=>{swiped=false},300)
+}
+function selectDay(date:string) {
+  if (swiped) return
+  emit('select',date)
+}
+onUnmounted(()=>clearTimeout(release))
+// #ifdef H5
+function escape(e:KeyboardEvent) {if(e.key==='Escape' && props.single)emit('single',false)}
+onMounted(()=>window.addEventListener('keydown',escape))
+onUnmounted(()=>window.removeEventListener('keydown',escape))
+// #endif
+async function seeConflicts(){
+  await uni.showModal({title:'日程时间重叠',content:overlaps.value.map(({first,second}) =>
+    first.data.time+'–'+first.data.endTime+' '+first.title+'\n'+second.data.time+'–'+second.data.endTime+' '+second.title
+  ).join('\n\n'),showCancel:false,confirmText:'返回日程'})
+}
+</script>
+<template>
+  <view :class="['day-agenda',{'single-agenda':single}]" @touchstart.capture="startSwipe" @touchend.capture="endSwipe" @touchcancel.capture="start=undefined">
+    <template v-if="!single">
+      <view class="page-heading" :style="{paddingRight:Math.max(0,right-16)+'px'}">
+        <text class="page-title row-spacer">日历</text>
+        <button v-if="canCreate" class="icon-button" aria-label="新增日程" @tap="emit('create')"><DeskIcon name="calendar-plus" :size="22"/></button>
+        <button v-if="canMessage" class="icon-button" aria-label="消息中心" @tap="emit('messages')"><DeskIcon name="bell" :size="22"/></button>
+      </view>
+      <view class="desk-panel month-panel">
+        <view class="oa-row month-controls">
+          <picker class="row-spacer" mode="date" fields="month" :value="date" @change="selectDay(String($event.detail.value).slice(0,7)+'-01')">
+            <view class="month-name">{{ date.slice(0,4) }} 年 {{ Number(date.slice(5,7)) }} 月<DeskIcon name="chevron-down" :size="16"/></view>
+          </picker>
+          <view class="oa-row month-nav">
+            <button class="icon-button" aria-label="上月" @tap="move(-1)"><DeskIcon name="chevron-left"/></button>
+            <button class="link today-link" @tap="selectDay(today)"><text>今天</text></button>
+            <button class="icon-button" aria-label="下月" @tap="move(1)"><DeskIcon name="chevron-right"/></button>
+          </view>
+        </view>
+        <view class="month-grid"><CalendarGrid :date="date" :today="today" :rows="rows" :month="date" @select="selectDay"/></view>
+      </view>
+    </template>
+    <view v-else class="oa-row daily-head" :style="{paddingRight:Math.max(0,right-16)+'px'}">
+      <button class="icon-button" aria-label="返回月历" @tap="emit('single',false)"><DeskIcon name="chevron-left" :size="25"/></button>
+      <text class="row-spacer">工作日程</text>
+      <button class="icon-button" aria-label="查看月历" @tap="emit('single',false)"><DeskIcon name="calendar-days" :size="22"/></button>
+    </view>
+    <view class="desk-panel agenda-panel">
+      <view class="oa-row agenda-title">
+        <view class="row-copy">
+          <text>{{ single?shortDay(date):Number(date.slice(8))+' 日' }} · {{ weekday }}</text>
+          <text class="meta day-extra">{{ lunar }}</text>
+        </view>
+        <text v-if="single" class="meta">{{ events.length }} 项安排</text>
+        <button v-else class="quiet oa-row" @tap="emit('single',true)">全部 {{ events.length }} 项<DeskIcon name="chevron-right" :size="16"/></button>
+      </view>
+      <button v-if="overlaps.length" class="warn-strip" @tap="!swiped && seeConflicts()"><DeskIcon name="triangle-alert" :size="17"/>有 {{ overlaps.length }} 组日程时间重叠，查看详情</button>
+      <view v-if="!events.length" class="desk-empty">
+        <DeskIcon name="calendar-days" :size="30"/><text>当天暂无日程</text>
+      </view>
+      <button v-for="e in events" :key="e.row.id" :class="['plain','event-open','calendar-item','oa-row','hue-'+e.tone]"
+        @tap="!swiped && emit('open',e.row,date)" @longpress="eventOptions(e.row,date)">
+        <view class="day-hour"><text>{{ e.row.data.time }}</text><text class="meta">{{ e.row.data.endTime || (e.row.data.type==='截止'?'截止':'') }}</text></view>
+        <view class="calendar-stripe"></view>
+        <view class="row-copy"><text>{{ e.row.title }}</text><text v-if="e.row.data.place" class="meta">{{ e.row.data.place }}</text></view>
+        <text v-if="e.row.data.type" class="day-kind">{{ e.row.data.type }}</text>
+      </button>
+      <view v-if="single" class="oa-row daily-nav">
+        <button class="quiet oa-row" aria-label="上一天" @tap="move(-1)"><DeskIcon name="chevron-left" :size="16"/>上一天</button>
+        <button class="quiet" @tap="selectDay(today)">今天</button>
+        <button class="quiet oa-row" aria-label="下一天" @tap="move(1)">下一天<DeskIcon name="chevron-right" :size="16"/></button>
+      </view>
+    </view>
+  </view>
+</template>

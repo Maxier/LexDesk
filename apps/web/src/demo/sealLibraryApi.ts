@@ -5,10 +5,18 @@ export interface SealEntry {
   name: string
   category: string
   enabled: boolean
+  opinionDefault: boolean
   revision: number
   updatedAt: string
 }
 const path = 'letters/seal-library'
+
+export async function setOpinionSeal(row: SealEntry) {
+  await request(path+'/'+row.id+'/opinion', {
+    method:'PUT', headers:{'Content-Type':'application/json','X-CSRF-TOKEN':await csrf()},
+    body:JSON.stringify({revision:row.revision,selected:!row.opinionDefault}),
+  })
+}
 
 export function sealImage(entry: SealEntry, record?: string) {
   const query = new URLSearchParams({revision: String(entry.revision)})

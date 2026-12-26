@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { readFile } from 'node:fs/promises'
+import { chromium } from '../apps/web/node_modules/playwright-core/index.mjs'
+import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js'
+
+const base=process.env.LEXDESK_WEB_URL || 'http://127.0.0.1:5178'
+const vite=await createServer({root:fileURLToPath(new URL('../apps/web/',import.meta.url)),configFile:false,
+  server:{middlewareMode:true,watch:null,hmr:false,ws:false},logLevel:'error'})
+const browser=await chromium.launch(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {channel:'chrome'})
+try {
+  const {seed}=await vite.ssrLoadModule('/src/demo/seed.ts')
+  const {view,execute,query}=await vite.ssrLoadModule('/src/domain/workspace.ts')
+  const store=seed(), id='p1'
+  const sql=await readFile(new URL('../services/form-designer/components.sql',import.meta.url),'utf8')
+  const components=[...sql.matchAll(/\('(fc:\w+)', '([^']+)', '(\w+)',/g)]
+    .map(([,code,label,paletteGroup])=>({code,label,paletteGroup,defaultOptions:[]}))
+  const design={id:'dd',name:'测试费用表',revision:1,published:0,dirty:true,fields:[],designer:{
+    rule:[{type:'select',_fc_drag_tag:'select',title:'费用类型',field:'fee',options:[{label:'手填选项',value:'手填选项'}]}],options:{}}}
+  const page=await browser.newPage({viewport:{width:1440,height:940},locale:'zh-CN',reducedMotion:'reduce'})
+  page.setDefaultTimeout(12000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),{pathname,searchParams}=new URL(req.url())
+    const reply=json=>route.fulfill({json})
+    if(pathname==='/api/auth/me') return reply({id,permissions:['flows.edit','flows.publish'],appearance:'horizon'})
+    if(pathname==='/api/auth/csrf') return reply({token:'fixture'})
+    if(pathname==='/api/oa/workspace') return reply({firmName:'测试律所',store:view(store,id,[])})
+    if(pathname==='/api/oa/settings/commands') {
+      execute(store,id,'settings',req.postDataJSON().command)
+      return reply({})
+    }
+    if(pathname==='/api/oa/finance/pages/expenses/list')
+      return reply(query(store,id,'finance',{...Object.fromEntries(searchParams),intent:'list',page:'expenses'},[]))
+    if(pathname==='/api/config/forms/components') return reply(components)
+    if(pathname==='/api/config/forms') return reply([design])
+    if(pathname==='/api/config/forms/dd') {
+      if(req.method()==='PUT') { Object.assign(design,req.postDataJSON()); return reply({revision:2}) }
+      return reply(design)
+    }
+    return route.fulfill({status:404,json:{}})
+  })
+  try {
+    const button=name=>page.getByRole('button',{name})
+    const go=async path=>{await page.goto('about:blank');await page.goto(base+'/#/'+path)}
+    await go('settings/dictionaries')
+    await button('新增选项').click()
+    await page.getByLabel('选项名称',{exact:true}).fill('异地调查费')
+    await page.locator('.ant-modal .ant-btn-primary').click()
+    await page.getByText('异地调查费',{exact:true}).waitFor()
+    await button('上移异地调查费').click()
+    await page.locator('.ant-table-tbody tr:nth-child(4)').getByText('异地调查费').waitFor()
+    await button('新增字典').click()
+    await page.getByLabel('字典名称',{exact:true}).fill('耗材类别')
+    await page.getByLabel('字典编码',{exact:true}).fill('office_supplies')
+    await page.getByLabel('首个选项',{exact:true}).fill('笔芯')
+    await page.locator('.ant-modal .ant-btn-primary').click()
+    await page.getByText('笔芯',{exact:true}).waitFor()
+    await go('settings/dictionaries')
+    await page.getByText('异地调查费',{exact:true}).waitFor()
+    if(process.env.DICT_SCREENSHOT) await page.screenshot({path:process.env.DICT_SCREENSHOT})
+    await go('finance/expenses')
+    await page.getByText('新增报销单',{exact:true}).click()
+    await page.getByRole('combobox',{name:'费用类别'}).click()
+    await page.locator('.ant-select-item-option-content').getByText('异地调查费',{exact:true}).waitFor()
+    await go('settings/forms')
+    await button('设计表单').click()
+    await button('绑定字典').click()
+    await page.getByRole('combobox',{name:'费用类型关联字典'}).click()
+    await page.getByText('费用类别 · expenses.type',{exact:true}).click()
+    await page.locator('.ant-modal .ant-btn-primary').click()
+    await button('保存草稿').click()
+    await page.getByText('表单草稿已保存').waitFor()
+    assert.equal(design.designer.dictionaryBindings.fee,'expenses.type')
+    await button('填写预览').click()
+    const preview=page.frameLocator('iframe[title="申请表单内容"]')
+    await preview.locator('.ant-select').first().click()
+    await preview.getByText('异地调查费',{exact:true}).waitFor()
+    assert.deepEqual(errors,[])
+    console.log('Passed dictionary edits, reload, expenses picker, designer binding and preview')
+  } catch(e) {
+    console.error(errors,(await page.locator('body').innerText()).slice(-490))
+    throw e
+  }
+} finally {
+  await browser.close()
+  await vite.close()
+}

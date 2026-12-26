@@ -6,6 +6,16 @@ using LexDesk.Services;
 using Microsoft.AspNetCore.Mvc;
 
 var builder = WebApplication.CreateBuilder(args);
+if (builder.Environment.IsDevelopment() && args is not (["migrate"] or ["seed-dev"]))
+{
+    // PC and mobile share one development API, including when a phone connects over the LAN.
+    var urls = (builder.Configuration["urls"] ?? "http://127.0.0.1:5177")
+        .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    if (urls.Length == 0 || urls.Any(url => !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        || uri.Scheme != Uri.UriSchemeHttp || uri.Port != 5177))
+        throw new InvalidOperationException("本机开发环境的 LexDesk API 仅使用 HTTP 5177 端口。");
+    builder.WebHost.UseUrls(urls);
+}
 var connectionString = builder.Configuration.GetConnectionString("LexDesk")
     ?? throw new InvalidOperationException("请配置 ConnectionStrings__LexDesk。");
 builder.Services.AddLexDeskPostgres(connectionString, builder.Configuration.GetConnectionString("Redis"),
@@ -30,6 +40,9 @@ builder.Services.AddHttpClient<LexDesk.Services.Abstractions.ISealService, LexDe
     client.MaxResponseContentBufferSize = 160 * 1024 * 1024;
 });
 builder.AddIdentityModule();
+builder.Services.AddHttpClient("schedule-push", client => client.Timeout = TimeSpan.FromSeconds(10)).RemoveAllLoggers();
+builder.Services.AddSingleton<LexDesk.Api.Mobile.SchedulePush>();
+builder.Services.AddHostedService<LexDesk.Api.Mobile.ScheduleReminderWorker>();
 builder.Services.AddScoped<ConfigurationRequestFilter>();
 builder.Services.AddControllers(options => options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true)
     .ConfigureApiBehaviorOptions(options =>

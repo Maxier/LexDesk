@@ -72,7 +72,11 @@ final class IntakeDiagram {
             String value = n.path("value").asText();
             String actual = form.path("amount").asText("");
             int cmp = amount ? new BigDecimal(actual.isBlank() ? "0" : actual).compareTo(new BigDecimal(value))
-                             : form.path("type").asText().compareTo(value);
+                             : form.path(switch(n.path("field").asText()) {
+                                 case "letterStage" -> "letterStage";
+                                 case "letterDeposit" -> "letterDeposit";
+                                 default -> "type";
+                             }).asText().compareTo(value);
             boolean matches = switch (n.path("operator").asText(amount ? "gte" : "eq")) {
                 case "gte" -> cmp >= 0; case "gt" -> cmp > 0; case "lte" -> cmp <= 0;
                 case "lt" -> cmp < 0; case "eq" -> cmp == 0; case "ne" -> cmp != 0;

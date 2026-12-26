@@ -13,8 +13,8 @@ import { useReducedMotion } from '../interaction'
 import { branchLabel, diagram, edge, FlowRoles, kindLabel, nodeTypes, serialize, template, type Branch, type DiagramNode, type Graph, type GraphSettings, type Kind, type NodeData } from './graph'
 
 type Template = { id: string; name: string; revision: number; published: number; dirty: boolean; intakeVersion?: number; business?: string; originId?: string; teams?: string; activeVersion?: number }
-export type FlowCatalog = { flows: Template[]; roles: RoleOption[] }
-export type FlowTarget = { kind: 'existing'; id: string } | { kind: 'new'; business: string; tiered?: boolean; initial?: {name:string;graph:Graph} }
+export type FlowCatalog = { flows: Template[]; roles: RoleOption[]; builtInBusinesses: string[] }
+export type FlowTarget = { kind: 'existing'; id: string } | { kind: 'new'; business: string; name?: string; tiered?: boolean; initial?: {name:string;graph:Graph} }
 type Draft = Template & { graph: Graph }
 type Highlight = { nodeIds: string[]; edgeIds: string[] }
 const fitOptions = { padding: 0.15, maxZoom: 1.1 }
@@ -43,7 +43,9 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
   const reduceMotion = useReducedMotion()
   const [settings, setSettings] = useState<GraphSettings>({})
   const business = settings.business || '受案'
-  const [catalog, setCatalog] = useState<FlowCatalog>(workspace?.catalog ?? { flows: [], roles: [] })
+  const custom = business === '自定义申请'
+  const hasLegacyFormBinding = !custom && !!settings.formId
+  const [catalog, setCatalog] = useState<FlowCatalog>(workspace?.catalog ?? { flows: [], roles: [], builtInBusinesses: [] })
   const [item, setItem] = useState<Template>()
   const [nodes, setNodes, onNodesChange] = useNodesState<DiagramNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -68,10 +70,6 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
   function display(info: Template, graph: Graph, versionNumber = 0) {
     addedNode.current = ''
     const {nodes: _nodes, edges: _edges, ...policy} = graph
-    if (!policy.business || policy.business === '受案') {
-      delete policy.formId
-      delete policy.formVersion
-    }
     setSettings(policy)
     const view = diagram(graph)
     setItem(info)
@@ -140,7 +138,7 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
     if (!discard()) return
     const target = workspace?.target.kind === 'new' ? workspace.target : undefined
     const initial = target?.initial
-    const name = initial?.name || (target ? target.business + '审批' : '新流程')
+    const name = initial?.name || target?.name || (target ? target.business + '审批' : '新流程')
     const graph = initial?.graph || { ...template(tiered), business:target?.business }
     display({ id: crypto.randomUUID(), name, revision: 0, published: 0, dirty: true }, graph)
     setLocal(!initial)
@@ -223,7 +221,9 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
   async function save() {
     if (!item) return
     const name = item.name.trim()
-    const { revision } = await configApi<{ revision: number }>('flows/' + item.id, 'PUT', { name, revision: item.revision, graph: { ...settings, ...serialize(nodes, edges) } })
+    const policy = custom ? settings : {...settings, formId:undefined, formVersion:undefined}
+    const { revision } = await configApi<{ revision: number }>('flows/' + item.id, 'PUT', { name, revision: item.revision, graph: { ...policy, ...serialize(nodes, edges) } })
+    setSettings(policy)
     updateSummary({ ...item, name, revision, dirty: true })
     setLocal(false)
     await onSaved?.()
@@ -236,7 +236,9 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
     updateSummary({ ...item, published: published.version, revision: published.revision, dirty: false })
     if (workspace) setCatalog(await configApi<FlowCatalog>('flows'))
     await onSaved?.()
-    setNotice({ error: false, text: workspace ? '「' + item.name + '」已发布 V' + published.version + '，可在审批中心的「发起申请」中找到。' : '已发布 V' + published.version + '。' })
+    const prefix = workspace ? '「' + item.name + '」' : ''
+    const suffix = workspace && business !== '退押' && business !== '项目审批' ? '，可在审批中心的「发起申请」中找到。' : '。'
+    setNotice({ error: false, text: prefix + '已发布 V' + published.version + suffix })
   }
 
   async function switchVersion(value: number) {
@@ -250,8 +252,8 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
   const state = version ? '历史版本 · 只读' : local ? '未保存' : !item?.revision ? '待存为草稿' :
     item.dirty ? '待发布' : '已发布 V' + item.published
 
-  const canSave = editable && !!item?.name.trim() && (local || !item.revision)
-  const readyToPublish = !!item?.revision && item.dirty && !local
+  const canSave = editable && !!item?.name.trim() && (local || !item.revision || hasLegacyFormBinding)
+  const readyToPublish = !!item?.revision && item.dirty && !local && !hasLegacyFormBinding
   const panelTitle = node ? '节点属性' : selectedEdge ? '连线属性' : '流程设置'
   const nodeKinds = (Object.keys(kindLabel) as Kind[]).filter(kind => kind !== 'start' || !nodes.some(n => n.data.kind === 'start'))
 
@@ -358,9 +360,12 @@ export default function FlowPanel({ permissions, dirtyRef, workspace, onSaved }:
                     value={settings.teams?.split('、').filter(Boolean) || []} maxTagCount="responsive"
                     onChange={keys => {setSettings({...settings,teams:keys.join('、')});changed()}}/>
                 </Form.Item>}
-                {workspace && business === '受案' && <p>申请表单：受案专用表单</p>}
-                {workspace && business !== '受案' && <FormBinding required={business==='自定义申请'} id={settings.formId} version={settings.formVersion} disabled={!editable}
-                  change={(formId,formVersion)=>{setSettings({...settings,formId,formVersion});changed()}}/>}
+                {custom ? <FormBinding required id={settings.formId} version={settings.formVersion} disabled={!editable}
+                  change={(formId,formVersion)=>{setSettings({...settings,formId,formVersion});changed()}}/>
+                  : <Form.Item label="申请表单版本" layout="vertical"
+                    extra={hasLegacyFormBinding && !version ? '重新保存草稿后即可发布系统内置表单。' : undefined}>
+                    <span>系统内置</span>
+                  </Form.Item>}
                 {item.published > 0 && <Form.Item label="流程版本" layout="vertical" htmlFor="flow-version">
                   <Select id="flow-version" aria-label="查看流程版本" value={version} disabled={busy}
                     options={[{label:'工作草稿',value:0}, ...Array.from({length:item.published}, (_,i) => ({

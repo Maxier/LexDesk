@@ -13,7 +13,7 @@ test('客户删除后从台账隐藏，保留审计记录并拒绝旧编辑', as
   const api = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
   const workspace = async () => result(await api.get('/api/oa/workspace'))
   const write = async command => api.write('/api/oa/clients/commands', 'POST', {
-    requestId: randomUUID(), revision: (await workspace()).revision, command,
+    requestId: randomUUID(), command,
   })
   const title = '删除验收客户 ' + randomUUID().slice(0,8)
   const me = await result(await api.get('/api/auth/me'))
@@ -83,7 +83,7 @@ test('删除项目和利冲检索会更新范围内的明细列表', async () =>
   const api = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
   const workspace = async () => result(await api.get('/api/oa/workspace'))
   const command = async (module, command) => result(await api.write('/api/oa/' + module + '/commands','POST',{
-    requestId:randomUUID(), revision:(await workspace()).revision, command,
+    requestId:randomUUID(), command,
   }),204)
   const actor = await result(await api.get('/api/auth/me'))
   const team = (await workspace()).store.rows.find(r=>r.id===actor.id).data.teams.split('、')[0]

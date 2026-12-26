@@ -20,7 +20,8 @@ import { useState } from 'react'
 import { useAppearance } from '../Appearance'
 import type { Row } from './catalog'
 import { useDemo } from './context'
-import { access, canOperate, label, projected } from './model'
+import { access, allowed, canOperate, label, projected } from './model'
+import { HorizonHome } from './HorizonHome'
 import { Status } from './presentation'
 import { day } from './seed'
 const shortcuts = [
@@ -72,7 +73,8 @@ export function Home() {
   const { s, p, go, edit, open } = useDemo(),
     a = access(s, p),
     [tab, setTab] = useState(''),
-    [period, setPeriod] = useState('近 7 天')
+    [period, setPeriod] = useState('近 7 天'),
+    [expandEmptyTrend, setExpandEmptyTrend] = useState(false)
   const cases = projected(s, p, 'cases'),
     tasks = projected(s, p, 'pending'),
     mine = projected(s, p, 'initiated'),
@@ -90,9 +92,11 @@ export function Home() {
     ...(a.menus.has('initiated') ? ['我发起的'] : []),
     ...(a.menus.has('cases') ? ['在办案件'] : []),
   ]
-  const cockpit = useAppearance().material === 'cockpit'
+  const { material } = useAppearance()
+  const cockpit = material === 'cockpit'
+  const horizon = material === 'horizon'
   const tabItems: Record<string, Row[]> = { 待我审批: tasks, 我发起的: mine, 在办案件: working }
-  const firstWithItems = cockpit && availableTabs.find(name => tabItems[name].length)
+  const firstWithItems = (cockpit || horizon) && availableTabs.find(name => tabItems[name].length)
   const chosen = availableTabs.includes(tab) ? tab : firstWithItems || availableTabs[0]
   const items = tabItems[chosen] ?? []
   const notices = a.menus.has('notices') ? projected(s, p, 'notices').filter(row => row.status === '已发布').slice(0, 3) : []
@@ -148,6 +152,7 @@ export function Home() {
       color: 'violet',
     },
   ].filter((x) => a.menus.has(x.page))
+  const closing = projected(s, p, 'closing')
   const span = period === '近 7 天' ? 7 : 30,
     interval = span === 7 ? 1 : 5,
     bins = Array.from({ length: span / interval }, (_, i) => {
@@ -156,7 +161,7 @@ export function Home() {
       return {
         label: end.slice(5),
         new: cases.filter((c) => c.data.approved >= start && c.data.approved <= end).length,
-        done: projected(s, p, 'closing').filter((c) => c.data.day >= start && c.data.day <= end).length,
+        done: closing.filter((c) => c.data.day >= start && c.data.day <= end).length,
       }
     })
   const max = Math.max(2, ...bins.flatMap((x) => [x.new, x.done]))
@@ -209,6 +214,7 @@ export function Home() {
       </div>
     </Card>
   )
+  const emptyTrend = horizon && bins.every(bin => !bin.new && !bin.done)
   const chartPanel = a.menus.has('cases') && (
     <Card
       className="dashboard-card"
@@ -223,10 +229,17 @@ export function Home() {
           shape="round"
           options={['近 7 天', '近 30 天']}
           value={period}
-          onChange={(x) => setPeriod(String(x))}
+          onChange={(x) => {setPeriod(String(x)); setExpandEmptyTrend(false)}}
         />
       }
     >
+      {emptyTrend && <div className="hz-trend-empty">
+        <span>{period}无新增受案或结案</span>
+        <button type="button" aria-expanded={expandEmptyTrend} onClick={() => setExpandEmptyTrend(v => !v)}>
+          {expandEmptyTrend ? '收起图表' : '展开图表'}
+        </button>
+      </div>}
+      {(!emptyTrend || expandEmptyTrend) && <>
       <div className="chart-legend">
         <span>
           <i />
@@ -238,7 +251,8 @@ export function Home() {
         </span>
         <small>单位：件</small>
       </div>
-      <div className="chart" aria-label="按期间统计受案及结案数量">
+      <div className="chart" role="img" aria-label={period + '案件动态。' + bins.map(b =>
+        b.label + '，受案 ' + b.new + ' 件，结案 ' + b.done + ' 件').join('。')}>
         <div className="chart-labels">
           <span>{max}</span>
           <span>{max / 2}</span>
@@ -260,6 +274,7 @@ export function Home() {
           ))}
         </div>
       </div>
+      </>}
     </Card>
   )
   const shortcutPanel = (
@@ -278,7 +293,7 @@ export function Home() {
           <button
             key={key}
             onClick={() =>
-              ['people', 'conflicts'].includes(key) || !a.ops.has('编辑') ? go(key) : edit(key)
+              ['people', 'conflicts'].includes(key) || !allowed(s,p,key,'编辑') ? go(key) : edit(key)
             }
           >
             <span className={'shortcut-icon tone' + i}>
@@ -335,13 +350,17 @@ export function Home() {
           <small>{r.date.slice(5)}</small>
         </button>
       ))}
-      {cockpit && !notices.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已发布公告" />}
+      {!notices.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已发布公告" />}
     </Card>
   )
+  if (horizon) return <HorizonHome
+    stats={stats.map(item => ({...item, params:item.params as Record<string,string> | undefined}))}
+    items={tabItems} tabs={availableTabs} selected={chosen} select={setTab}
+    cases={a.menus.has('cases') ? cases : []} shortcuts={short.length > 0 && shortcutPanel} trend={chartPanel} notices={noticePanel} />
   return (
     <div className="home-page">
       <div className="home-overview">
-        {cockpit && a.menus.has('cases') && <CaseOverview cases={cases} active={working.length} />}
+        {a.menus.has('cases') && <CaseOverview cases={cases} active={working.length} />}
         <div className="metrics">
           {stats.map((x) => (
             <button

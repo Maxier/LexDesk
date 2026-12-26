@@ -1,0 +1,108 @@
+#requires -Version 7.2
+param(
+    [string]$BrowserExecutable = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+    [switch]$UseBuiltImages
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path $PSScriptRoot -Parent
+$browser = (Resolve-Path -LiteralPath $BrowserExecutable).Path
+$report = Join-Path $root ('.local/test-runs/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$results = [Collections.Generic.List[object]]::new()
+
+function Save-StageResult($Name, $Code, $Started, $Ended) {
+    $log = Join-Path $report "$Name.log"
+    $passed = $skipped = 0
+    foreach ($line in (Get-Content -LiteralPath $log)) {
+        if ($line -match '^(?:ℹ|#) pass (\d+)') { $passed += [int]$Matches[1] }
+        if ($line -match '^(?:ℹ|#) (?:skipped|cancelled|todo) (\d+)') { $skipped += [int]$Matches[1] }
+        if ($line -match '^Ran (\d+) tests? in ' -and $Code -eq 0) { $passed += [int]$Matches[1] }
+    }
+    $hasTests = $Name -notin 'images','web','h5','weixin'
+    $success = $Code -eq 0 -and $skipped -eq 0 -and (!$hasTests -or $passed -gt 0)
+    $results.Add([pscustomobject]@{
+        stage=$Name; success=$success; passed=$passed; skipped=$skipped
+        seconds=[math]::Round(($Ended - $Started).TotalSeconds,1); log="$Name.log"
+    })
+    $results | ConvertTo-Json -AsArray | Set-Content -LiteralPath "$report/results.json"
+    if ($success -and !$hasTests) { Write-Host "PASS $Name build" }
+    elseif ($success) { Write-Host "PASS $Name ($passed tests)" }
+    else { Write-Warning "FAIL $Name - see $log" }
+}
+
+function Invoke-TestStage([string]$Name, [scriptblock]$Action) {
+    $start = Get-Date
+    $log = Join-Path $report "$Name.log"
+    Write-Host "Running $Name"
+    try {
+        & $Action *> $log
+        $code = $LASTEXITCODE
+    } catch {
+        $_ | Out-String | Add-Content -LiteralPath $log
+        $code = 1
+    }
+    Save-StageResult $Name $code $start (Get-Date)
+}
+
+Push-Location $root
+$old = @{}
+foreach ($name in 'CHROME_BIN','LEXDESK_MOBILE_DIST','UNI_OUTPUT_DIR') {
+    $old[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+try {
+    New-Item -ItemType Directory -Path $report | Out-Null
+    Write-Host "Reports in $report"
+    $env:CHROME_BIN = $browser
+    $env:LEXDESK_MOBILE_DIST = Join-Path $root '.local/qa-h5'
+    $compose = @('compose','--env-file','.local/postgres.env','-f','infra/compose.yaml')
+    if (!$UseBuiltImages) {
+        Invoke-TestStage images { docker @compose build intake-flow form-designer document-converter }
+        if (!$results[-1].success) { throw 'Docker build failed.' }
+    }
+    Invoke-TestStage unit {
+        node --test tests/pro-demo.test.mjs tests/single-firm.test.mjs tests/office-calculators.test.mjs tests/dictionaries.test.mjs apps/mobile/tests/*.test.mjs
+    }
+    Invoke-TestStage web { npm.cmd --prefix apps/web run build -- --outDir "$root/.local/qa-web" --emptyOutDir }
+    Invoke-TestStage h5 {
+        $env:UNI_OUTPUT_DIR = $env:LEXDESK_MOBILE_DIST
+        npm.cmd --prefix apps/mobile run build:h5
+    }
+    Invoke-TestStage weixin {
+        $env:UNI_OUTPUT_DIR = Join-Path $root '.local/qa-mp'
+        npm.cmd --prefix apps/mobile run build:mp-weixin
+    }
+    Invoke-TestStage pdf {
+        docker @compose run --rm -T --no-deps -v "$root/tests:/qa:ro" -e PYTHONPATH=/app document-converter /usr/bin/python3 /qa/pdf-to-word.test.py -v
+        if ($LASTEXITCODE) { throw 'PDF conversion tests failed.' }
+        docker @compose run --rm -T --no-deps -v "$root/tests:/qa:ro" -e PYTHONPATH=/app document-converter /usr/bin/python3 /qa/converter-reaping.py -v
+    }
+    Invoke-TestStage widgets { node tests/browser-fixtures.mjs }
+
+    # Each suite has a private API address, database, storage bucket and build directory.
+    # Use separate processes to isolate environment variables, including temporary passwords.
+    'business','system','config','opinions','forms','concurrency' | ForEach-Object -Parallel {
+        $name = $_
+        $flags = @{business='-CoreOnly'; system='-System'; opinions='-Opinions'; forms='-FormsOnly'; concurrency='-Concurrency'}
+        $arguments = @('-NoProfile','-File',"$using:root/scripts/test-config.ps1",'-UseBuiltImages','-BrowserExecutable',$using:browser)
+        if ($flags[$name]) { $arguments += $flags[$name] }
+        $start = Get-Date
+        Write-Host "Running $name"
+        & "$PSHOME/pwsh.exe" @arguments *> "$using:report/$name.log"
+        [pscustomobject]@{name=$name; code=$LASTEXITCODE; start=$start; end=(Get-Date)}
+    } -ThrottleLimit 2 | ForEach-Object {
+        Save-StageResult $_.name $_.code $_.start $_.end
+    }
+    # Keep the mobile stamp burst separate from the other suites using the same converter.
+    Invoke-TestStage mobile {
+        & "$PSHOME/pwsh.exe" -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -Mobile -BrowserExecutable $browser
+    }
+    $results | Format-Table
+    if ($results.Count -ne (13 + [int](!$UseBuiltImages)) -or $results.success -contains $false) {
+        throw "Incomplete or failed checks. See $report/results.json"
+    }
+    Write-Host "All stages passed. Tests passed: $(($results.passed | Measure-Object -Sum).Sum)"
+} finally {
+    foreach ($name in $old.Keys) { [Environment]::SetEnvironmentVariable($name,$old[$name]) }
+    Pop-Location
+}

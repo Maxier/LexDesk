@@ -1,5 +1,5 @@
 import { join, list, processNames, type Row, type Store } from './catalog'
-import { access, allowed, canOperate, assignmentException, candidates, editable, get, has, mayRemove, of, plan } from './model'
+import { access, allowed, canSee, canOperate, isFinance, assignmentException, candidates, editable, get, has, mayRemove, of, plan } from './model'
 import { day } from './format'
 export function buttons(s: Store, p: Row, r: Row, page: string) {
   const a = access(s, p),
@@ -21,10 +21,13 @@ export function buttons(s: Store, p: Row, r: Row, page: string) {
   }
   if (page === 'directory' || ['audit', 'financial', 'business'].includes(page)) return []
   if (r.kind === 'notices' && r.status === '已发布' && !has(r.data.readers, p.id)) out.push('确认阅读')
-  if (r.kind === 'receipts' && r.status === '待认领' && access(s, p).menus.has('receipts') && !write)
-    out.push('提出认领')
   if (r.kind==='office' && r.data.projectId) return r.status==='审批中' && r.owner===p.id ? ['撤回'] : []
-  if (!write) return out
+  if (r.kind==='archives' && r.owner!==p.id && r.data.archiveSettlement && allowed(s,p,'archives','编辑')) {
+    if (r.status==='待行政交接' && canOperate(s,p,'admin')) out.push('确认收到纸质材料')
+    if (r.status==='待档案核验' && canOperate(s,p,'archivist')) out.push('确认档案与领导签字')
+    if (r.status==='待财务完结' && isFinance(s,p)) out.push('财务完结归档')
+  }
+  if (!write || !canSee(s,p,r,'编辑') || (r.kind === 'opinions' && r.owner !== p.id)) return out
   if (['letters', 'archives'].includes(r.kind) && !r.caseId && r.data.oldNo) out.push('关联正式案件')
   if (
     editable(r) &&
@@ -33,14 +36,16 @@ export function buttons(s: Store, p: Row, r: Row, page: string) {
     (r.kind !== 'notices' || r.owner === p.id)
   )
     out.push('编辑')
-  if (processNames[r.kind] && ['草稿', '待补正', '已撤回'].includes(r.status)) out.push('提交审批')
+  if (processNames[r.kind] && ['草稿', '待补正', '已撤回'].includes(r.status) && r.owner===p.id) out.push('提交审批')
   if (processNames[r.kind] && r.status === '审批中' && r.owner === p.id) out.push('撤回')
   if (['flows', 'rules'].includes(r.kind) && r.status === '草稿' && config) out.push('发布版本')
   if (r.kind === 'receipts' && r.status !== '已核销') {
-    if (r.status === '待认领') out.push('提出认领')
-    if (canOperate(s, p, 'finance')) out.push('核销分摊')
+    if (r.status === '待认领' && isFinance(s,p)) out.push('提出认领')
+    if (isFinance(s,p)) out.push('核销分摊')
   }
-  if (r.kind === 'invoices' && r.status === '待开票' && canOperate(s, p, 'finance')) out.push('登记开票')
+  if (r.kind==='invoices' && r.status==='已开票' && isFinance(s,p)) out.push('补传发票二维码','登记发票冲销')
+  if (r.kind==='expenses' && r.status==='已付款' && isFinance(s,p)) out.push('登记付款冲销')
+  if (r.kind === 'invoices' && r.status === '待开票' && isFinance(s,p)) out.push('登记开票')
   if (
     ['expenses', 'shares', 'deposits'].includes(r.kind) &&
     ['待付款', '付款待核'].includes(r.status) &&

@@ -17,6 +17,7 @@ public abstract class BusinessModuleController(IWorkspaceService workspace, stri
     {
         var filters = new Dictionary<string, string> { ["page"] = page };
         foreach (var key in new[] { "from", "to", "team", "type", "group" }) filters[key] = Request.Query[key].ToString();
+        if (page is "firmAnalytics" or "lawyerAnalytics") filters["months"] = Request.Query["months"].ToString();
         return Workspace.QueryAsync(HttpContext.SessionAccount(), module, filters, ct);
     }
 
@@ -48,10 +49,14 @@ public abstract class BusinessModuleController(IWorkspaceService workspace, stri
     public async Task<IActionResult> Preview(BusinessCommand command, CancellationToken ct) =>
         Ok(new { plan = await Workspace.PreviewAsync(HttpContext.SessionAccount(), module, command, ct) });
 
+    [HttpGet("commands/{id:guid}")]
+    public Task<CommandProgress> Status(Guid id, CancellationToken ct) =>
+        Workspace.CommandAsync(HttpContext.SessionAccount(),id,ct);
+
     [HttpPost("commands"), RequestSizeLimit(1_048_576)]
     public async Task<IActionResult> Execute(CommandRequest request, CancellationToken ct)
     {
-        await Workspace.ExecuteAsync(HttpContext.SessionAccount(), module, request, ct);
-        return NoContent();
+        var progress = await Workspace.ExecuteAsync(HttpContext.SessionAccount(), module, request, ct);
+        return progress is null ? NoContent() : Accepted(progress);
     }
 }

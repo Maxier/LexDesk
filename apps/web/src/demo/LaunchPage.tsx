@@ -13,15 +13,25 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import { FileTextOutlined, SearchOutlined } from '@ant-design/icons'
+import {
+  AccountBookOutlined, CalendarOutlined, ContainerOutlined, FileAddOutlined, FileDoneOutlined,
+  FileProtectOutlined, FileTextOutlined, FolderOpenOutlined, MailOutlined, ReadOutlined,
+  RightOutlined, SearchOutlined,
+} from '@ant-design/icons'
+import { useAppearance } from '../Appearance'
 import { FormFields } from '../config/FormFields'
 import { DesignedFormDrawer } from '../config/DesignedFormDrawer'
 import { list, processNames, type Data, type Row as BusinessRow } from '../domain/catalog'
-import { access, allowed, get, label, mayRemove } from '../domain/model'
+import { access, allowed, get, label, mayRemove, resumableStatus, resumableTask } from '../domain/model'
 import type { LaunchDefinition, Submission, Answers } from '../domain/applicationForm'
 import { useDemo } from './context'
 
-type Entry = { key: string; name: string; description: string; start: () => void }
+type Entry = { key: string; kind?: string; name: string; description: string; start: () => void }
+const entryIcons: Record<string, typeof FileTextOutlined> = {
+  intake: FileAddOutlined, letters: MailOutlined, seals: FileProtectOutlined, opinions: FileDoneOutlined,
+  invoices: AccountBookOutlined, archives: FolderOpenOutlined, expenses: ContainerOutlined,
+  loans: ReadOutlined, office: CalendarOutlined,
+}
 type Application = { definition: LaunchDefinition; prior?: BusinessRow; initial: Answers }
 
 function ApplicationDrawer({ application, close }: { application: Application; close: () => void }) {
@@ -101,13 +111,14 @@ function ApplicationDrawer({ application, close }: { application: Application; c
 }
 
 export default function LaunchPage() {
-  const { s, p, edit, query, live, act } = useDemo()
+  const { s, p, edit, query, live, act, open } = useDemo()
+  const horizon = useAppearance().material === 'horizon'
   const pending = s.rows.filter(
     (r) =>
       r.kind === 'tasks' &&
       r.owner === p.id &&
       r.data.process === '自定义申请' &&
-      ['草稿', '待补正'].includes(r.status),
+      resumableStatus(r.status) && resumableTask(s,get(s,r.data.source))?.id===r.id,
   )
   function resume(task: BusinessRow): Application {
     const { definition, answers } = JSON.parse(task.data.snapshot) as Submission
@@ -128,14 +139,14 @@ export default function LaunchPage() {
     }))
   const builtins: Entry[] = []
   for (const [kind, business] of Object.entries(processNames)) {
-    if (!allowed(s, p, kind, '编辑')) continue
-    const memberTeams = list(p.data.teams)
+    if (kind==='deposits' || !allowed(s, p, kind, '编辑')) continue
+    const memberTeams = kind === 'intake' ? [] : list(p.data.teams)
     for (const team of memberTeams.length ? memberTeams : ['']) {
       const routes = (s.flowRoutes || []).filter((r) => r.business === business)
       const templates = s.rows.filter(
         (r) => r.kind === 'flows' && r.status === '已发布' && r.data.process === business,
       )
-      const scoped = kind !== 'intake' ? templates.find((r) => list(r.data.teams).includes(team)) : undefined
+      const scoped = templates.find((r) => list(r.data.teams).includes(team))
       const route =
         routes.find((r) => r.team && r.team === team) || (scoped ? undefined : routes.find((r) => !r.team))
       const template = scoped || templates.find((r) => !r.data.teams)
@@ -146,11 +157,12 @@ export default function LaunchPage() {
       const name = route?.name || template?.title || business + '申请'
       builtins.push({
         key,
+        kind,
         name,
         description: [business, binding && binding.formName + ' V' + binding.formVersion, route && '流程 V' + route.version]
           .filter(Boolean)
           .join(' · '),
-        start: () => edit(kind, undefined, team ? { team } : {}),
+        start: () => edit(kind, undefined, kind==='closing'?{type:'解除委托'}:team ? { team } : {}),
       })
     }
   }
@@ -158,7 +170,7 @@ export default function LaunchPage() {
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       {pending.length > 0 && (
-        <Card title="待我补交" size="small">
+        <Card title="可继续填写的申请" size="small">
           <List
             dataSource={pending}
             renderItem={(r) => (
@@ -171,7 +183,7 @@ export default function LaunchPage() {
                     <Button key="delete" type="link" danger onClick={()=>act(r,'删除')}>删除</Button>,
                 ]}
               >
-                {r.title}
+                <button className="record-link" onClick={()=>open(r)}>{r.title}</button>
                 <Tag>{r.status}</Tag>
               </List.Item>
             )}
@@ -192,7 +204,19 @@ export default function LaunchPage() {
           />
         }
       >
-        {entries.length ? (
+        {entries.length && horizon ? (
+          <div className="hz-application-list">
+            {entries.map(entry => {
+              const Icon = entryIcons[entry.kind || ''] || FileTextOutlined
+              return <button type="button" key={entry.key} aria-label={'发起' + entry.name}
+                onClick={entry.start} data-kind={entry.kind}>
+                <Icon />
+                <span><strong>{entry.name}</strong><small>{entry.description}</small></span>
+                <RightOutlined />
+              </button>
+            })}
+          </div>
+        ) : entries.length ? (
           <Row gutter={[16, 16]}>
             {entries.map((e) => (
               <Col xs={24} md={12} xl={8} key={e.key}>

@@ -29,7 +29,9 @@ import {
   Typography,
   Upload,
 } from 'antd'
-import { calculators, type Calculator, type Line, type Values } from './calculators'
+import { calculators, configuredCalculators, type Calculator, type Line, type Values } from './calculators'
+import { calculationParameters } from '../domain/calculationRule'
+import { day } from '../domain/format'
 import { useDemo } from '../demo/context'
 import { csrf, request } from '../demo/live'
 import './tools.css'
@@ -46,7 +48,7 @@ const conversions = {
   pdf: {
     title: 'PDF 转 Word',
     icon: FileWordOutlined,
-    hint: '提取可编辑文字，扫描页自动识别中英文。复杂表格、印章和版式请对照原件。最多 60 页。',
+    hint: '自动识别扫描件中的中英文，将框线清晰的规则表格还原为可编辑的 Word 单元格，并保留空白填写栏。复杂版式及印章请对照原件核对。最多 60 页。',
   },
   docx: { title: 'Word 转 PDF', icon: FilePdfOutlined, hint: '按 Word 文档的页面设置导出 PDF。' },
   xlsx: {
@@ -235,7 +237,7 @@ function ConversionForm({
         </Upload.Dragger>
         <Space>
           <Button type="primary" loading={busy} disabled={!file} onClick={convert}>
-            开始转换
+            {busy && kind === 'pdf' ? '正在识别文字和表格…' : '开始转换'}
           </Button>
           <Button type="link" disabled={busy} onClick={showHistory}>
             转换历史
@@ -284,6 +286,9 @@ function History() {
   }, [offset])
   return (
     <Card size="small">
+      <Typography.Paragraph type="secondary">
+        历史文件保留转换时的版本。要使用最新的识别效果，请重新上传原文件并转换。
+      </Typography.Paragraph>
       {error && <Alert type="error" title={error} />}
       <List
         loading={loading}
@@ -328,10 +333,11 @@ function History() {
 }
 
 export default function OfficeTools() {
-  const { live } = useDemo()
+  const { live,s } = useDemo()
   const [active, setActive] = useState('')
   const [busy, setBusy] = useState(false)
-  const calc = calculators[active]
+  const policy=s.rows.filter(r=>r.kind==='rules' && r.data.type==='办案计算' && r.data.applies===calculators[active]?.name && ['已生效','历史版本'].includes(r.status) && r.data.effective<=day()).sort((a,b)=>Number(b.data.version)-Number(a.data.version))[0]
+  const calc=policy ? configuredCalculators(policy.data.applies,calculationParameters(policy.data.applies,policy.data.parameters))[active] : calculators[active]
   const conversion = conversions[active as Format]
   const tile = (key: string, label: string, Icon: typeof FileWordOutlined) => (
     <button className="tool-tile" key={key} aria-label={label} onClick={() => setActive(key)}>
@@ -368,7 +374,8 @@ export default function OfficeTools() {
         destroyOnHidden
       >
         {calc ? (
-          <CalculatorForm key={active} config={calc} />
+          <>{policy && <Alert showIcon type={policy.data.value==='暂停'?'warning':'info'} title={(policy.data.value==='暂停'?'暂停测算 · ':'')+policy.data.basis} description={'规则 V'+policy.data.version+' · 生效日 '+policy.data.effective}/>}
+          {policy?.data.value!=='暂停' && <CalculatorForm key={active+'-'+(policy?.data.version || 'builtin')} config={calc}/>}</>
         ) : !live ? (
           <Alert
             type="info"

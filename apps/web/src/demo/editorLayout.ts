@@ -7,21 +7,22 @@ type Layout = [title: string, ...sections: Section[]]
 const layouts: Record<string, Layout> = {
   intake: ['申请信息',
     ['收费约定', 'feeType amount ratio target feeBasis'],
-    ['附件材料', 'materials'],
+    ['附件材料', 'contractFiles otherFiles'],
   ],
   people: ['人员资料', ['组织与授权', 'department teams roles status']],
   departments: ['组织资料', ['人员与归属', 'parent leader members transfer']],
   roles: ['岗位信息', ['成员与数据范围', 'scope status members']],
   flows: ['适用范围', ['审批节点', 'reviewer nextRole fallback extraStages'], ['流转规则', 'scope mode condition threshold returns withdraw note']],
-  rules: ['规则信息', ['规则内容', 'value note']],
+  rules: ['规则信息', ['规则内容', 'value parameters basis note']],
   imports: ['台账来源', ['金额与映射', 'amount expected mapping note']],
   calendar: ['日程信息', ['时间与提醒', 'day time endTime repeat remind']],
-  clients: ['主体资料', ['联系与归属', 'contact phone team note']],
-  advisers: ['顾问信息', ['承办与服务期限', 'lawyer team signed start end'], ['合同费用', 'amount exempt']],
+  clients: ['主体资料', ['联系与归属', 'contact phone team note'], ['档案材料','materials']],
+  advisers: ['顾问信息', ['承办与服务期限', 'lawyer team signed start end'], ['合同费用', 'amount exempt'], ['合同附件','materials']],
   services: ['服务事项', ['经办与跟进', 'lawyer day nextDate note']],
-  closing: ['结案信息', ['办结与结算', 'result settlement']],
-  letters: ['申请与案源', ['函件信息', 'type party recipient copies client note']],
+  closing: ['结案信息', ['办结与结算', 'result settlement materials']],
+  letters: ['申请与案源', ['函件信息', 'type documentMode letterFormat recipient representedParty plaintiff defendingParty party suspect principal cause copies client note'],['承办律师','letterLawyer lawyerPhone secondLawyer secondPhone'],['文书与用印','materials sealMode seal']],
   seals: ['申请与案源', ['用印与文书', 'seal recipient copies materials note']],
+  opinions: ['申请信息', ['意见书与盖章位置', 'materials placement']],
   contracts: ['合同信息', ['收费与应收', 'feeType amount installment due trigger note']],
   receipts: ['款项来源', ['到账登记', 'amount day voucher note']],
   invoices: ['开票事项', ['发票与金额', 'buyer taxId amount installment reason']],
@@ -51,7 +52,7 @@ export function editorSections(kind: string, fields: Field[]) {
 }
 
 const needsFullRow = (field: Field) => field.type?.endsWith('Multi') ||
-  ['textarea', 'upload', 'actions', 'tags', 'stages'].includes(field.type || '')
+  ['textarea', 'upload', 'opinionPosition', 'actions', 'tags', 'stages'].includes(field.type || '')
 
 export function editorRows(fields: Field[]) {
   const rows: Field[][] = []

@@ -3,6 +3,7 @@
 }
 body {
   margin: 0;
+  font-family: var(--lex-font, system-ui);
   color: var(--lex-text, #1d2939);
   background: var(--lex-bg, #f4f6fa);
 }
@@ -325,13 +326,13 @@ body {
   font-size: 12px;
 }
 .chart-legend i {
-  background: #3185ff;
+  background: var(--lex-accent);
   width: 8px;
   height: 8px;
   border-radius: 2px;
 }
 .chart-legend > span:nth-child(2) i {
-  background: #a4cbff;
+  background: color-mix(in srgb, var(--lex-accent) 42%, var(--lex-surface));
 }
 .chart-legend small {
   margin-left: auto;
@@ -377,11 +378,11 @@ body {
 }
 .bar-group i {
   width: min(17%, 17px);
-  background: #3a87fa;
+  background: var(--lex-accent);
   border-radius: 3px 3px 0 0;
 }
 .bar-group i + i {
-  background: #a4cbff;
+  background: color-mix(in srgb, var(--lex-accent) 42%, var(--lex-surface));
 }
 .bar-group small {
   font-size: 11px;

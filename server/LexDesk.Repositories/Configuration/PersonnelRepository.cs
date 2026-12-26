@@ -10,7 +10,16 @@ internal sealed class PersonnelRepository(ISqlSugarClient db) : IPersonnelReposi
     private const string SelectPerson = """
         SELECT u.id,u.username,u.display_name AS "DisplayName",u.enabled,u.revision,u.office_phone AS phone,
             COALESCE((SELECT jsonb_agg(m.team_id ORDER BY m.team_id) FROM team_member m
-                WHERE m.firm_id=u.firm_id AND m.user_id=u.id),'[]')::text AS departments
+                WHERE m.firm_id=u.firm_id AND m.user_id=u.id),'[]')::text AS departments,
+            COALESCE((SELECT jsonb_agg(r.id ORDER BY r.id) FROM oa_business_role r
+                WHERE r.firm_id=u.firm_id AND r.status<>'已删除'
+                AND u.id::text=ANY(string_to_array(r."assignedMembers",'、'))),'[]')::text AS roles,
+            COALESCE((SELECT jsonb_agg(r.id ORDER BY r.id) FROM oa_business_role r
+                WHERE r.firm_id=u.firm_id AND r.status<>'已删除'
+                AND u.id::text=ANY(string_to_array(r.extra_fields->>'excludedMembers','、'))),'[]')::text AS excludedroles,
+            COALESCE((SELECT jsonb_agg(fr.id ORDER BY fr.id) FROM role_member m JOIN firm_role fr
+                ON fr.id=m.role_id AND fr.firm_id=m.firm_id
+                WHERE m.firm_id=u.firm_id AND m.user_id=u.id AND fr.deleted_at IS NULL),'[]')::text AS accountroles
         FROM app_user u WHERE u.firm_id=@firmId AND u.deleted_at IS NULL
         """;
 
@@ -29,6 +38,44 @@ internal sealed class PersonnelRepository(ISqlSugarClient db) : IPersonnelReposi
     public async Task<bool> UsernameExistsAsync(Guid exceptId, string username) =>
         await db.Ado.GetIntAsync("SELECT count(*) FROM app_user WHERE username=@username AND id<>@exceptId",
             new { username, exceptId }) > 0;
+
+    public Task<List<PersonnelRole>> ListRolesAsync(Guid firmId) =>
+        db.Ado.SqlQueryAsync<PersonnelRole>("""
+            SELECT id,title AS name,status='启用' AS enabled FROM oa_business_role
+            WHERE firm_id=@firmId AND status<>'已删除' ORDER BY title
+            """, new { firmId });
+
+    public async Task InitializeDefaultsAsync(Guid firmId, string rows) =>
+        await db.Ado.ExecuteCommandAsync("""
+            INSERT INTO oa_workspace(firm_id) VALUES(@firmId) ON CONFLICT DO NOTHING;
+            SELECT oa_write_record(@firmId,doc) FROM jsonb_array_elements(CAST(@rows AS jsonb)) doc
+            WHERE NOT EXISTS (SELECT FROM oa_record WHERE firm_id=@firmId AND id=doc->>'id')
+            """, new { firmId, rows });
+
+    public async Task UpdateRolesAsync(Guid firmId, Guid id, string[] changed, string[] assigned, string[] excluded) =>
+        await db.Ado.ExecuteCommandAsync("""
+            UPDATE oa_business_role SET
+                "assignedMembers"=oa_set_role_member("assignedMembers",@userId,jsonb_exists(CAST(@assigned AS jsonb),id)),
+                extra_fields=jsonb_set(extra_fields,'{excludedMembers}',to_jsonb(oa_set_role_member(
+                    extra_fields->>'excludedMembers',@userId,jsonb_exists(CAST(@excluded AS jsonb),id))))
+            WHERE firm_id=@firmId AND id IN (SELECT jsonb_array_elements_text(CAST(@changed AS jsonb)))
+            """, new { firmId, userId = id.ToString(), assigned = JsonSerializer.Serialize(assigned),
+                excluded = JsonSerializer.Serialize(excluded), changed = JsonSerializer.Serialize(changed) });
+
+    public async Task<bool> HasBusinessRoleManagerAsync(Guid firmId) =>
+        await db.Ado.GetIntAsync("""
+            SELECT count(*) FROM (
+                SELECT m.user_id FROM wf_business_members m
+                JOIN app_user u ON u.firm_id=m.firm_id AND u.id=m.user_id
+                JOIN oa_business_role r ON r.firm_id=m.firm_id AND r.id=m.business_key
+                WHERE m.firm_id=@firmId AND u.enabled AND u.deleted_at IS NULL AND 'roles'=ANY(string_to_array(r.menus,'、'))
+                GROUP BY m.user_id
+                HAVING bool_or('配置'=ANY(string_to_array(r.actions,'、')) AND
+                           (r."pageOps"->'roles' IS NULL OR jsonb_exists(r."pageOps"->'roles','配置')))
+                   AND bool_or('编辑'=ANY(string_to_array(r.actions,'、')) AND
+                           (r."pageOps"->'roles' IS NULL OR jsonb_exists(r."pageOps"->'roles','编辑')))
+            ) managers
+            """, new { firmId }) != 0;
 
     public async Task<bool> SaveAsync(Guid firmId, PersonnelEntry person, string? passwordHash)
     {
@@ -87,9 +134,13 @@ internal sealed class PersonnelRepository(ISqlSugarClient db) : IPersonnelReposi
         public bool Enabled { get; set; }
         public int Revision { get; set; }
         public string Departments { get; set; } = "[]";
+        public string Roles { get; set; } = "[]";
+        public string ExcludedRoles { get; set; } = "[]";
+        public string AccountRoles { get; set; } = "[]";
         public string Phone { get; set; } = "";
 
         public PersonnelEntry ToEntry() =>
-            new(Id, Username, DisplayName, Enabled, Revision, JsonSerializer.Deserialize<Guid[]>(Departments)!, Phone.Length == 0 ? null : Phone);
+            new(Id, Username, DisplayName, Enabled, Revision, JsonSerializer.Deserialize<Guid[]>(Departments)!, Phone.Length == 0 ? null : Phone,
+                JsonSerializer.Deserialize<string[]>(Roles), JsonSerializer.Deserialize<Guid[]>(AccountRoles), JsonSerializer.Deserialize<string[]>(ExcludedRoles));
     }
 }

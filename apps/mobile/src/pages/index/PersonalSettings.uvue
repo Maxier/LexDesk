@@ -1,0 +1,81 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import DeskIcon from './DeskIcon.uvue'
+import { defaultTheme, themes, themeKey, type ThemeKey } from '../../../../web/src/domain/appearance'
+import * as api from '../../platform/api'
+const props = defineProps<{ profile: api.Profile; editOnOpen?:boolean; themeOnly?:boolean }>()
+const emit = defineEmits<{ saved: [profile: api.Profile]; failure: [cause: unknown] }>()
+const editing = ref(false)
+const busy = ref(false)
+const name = ref('')
+const phone = ref('')
+const revision = ref(0)
+const feedback = ref('')
+function edit() {
+  name.value = props.profile.displayName
+  phone.value = props.profile.phone || ''
+  revision.value = props.profile.revision
+  editing.value = true
+  feedback.value = ''
+}
+if (props.editOnOpen) edit()
+async function save() {
+  if (busy.value || !name.value.trim()) return
+  busy.value = true
+  feedback.value = ''
+  try {
+    await api.saveProfile(name.value.trim(), phone.value.trim(), revision.value)
+    emit('saved', await api.profile())
+    editing.value = false
+    feedback.value = '个人资料已保存'
+  } catch (e) {
+    if (e instanceof api.ApiError && e.status === 409) {
+      emit('saved', await api.profile())
+      editing.value = false
+    }
+    emit('failure', e)
+  } finally { busy.value = false }
+}
+async function selectTheme(mode: ThemeKey) {
+  if (busy.value || mode === props.profile.appearance) return
+  busy.value = true
+  feedback.value = ''
+  try {
+    await api.saveTheme(props.profile.id, mode)
+    emit('saved', { ...props.profile, appearance: mode })
+    feedback.value = '主题已同步至账号'
+  } catch (e) { emit('failure', e) } finally { busy.value = false }
+}
+watch(() => props.profile.id, () => { editing.value = false; feedback.value = '' })
+</script>
+<template>
+  <view v-if="themeOnly" class="theme-settings">
+    <view class="rows" role="radiogroup" aria-label="外观主题">
+      <button v-for="item in themes" :key="item.key" role="radio"
+        :aria-checked="item.key===themeKey(profile.appearance)" :disabled="busy"
+        class="plain summary-row theme-choice" @tap="selectTheme(item.key)">
+        <view class="theme-sample" :style="{ background:item.preview }" aria-hidden="true">
+          <image v-if="item.key==='horizon'" class="theme-tower" mode="aspectFill" src="/static/universe/headquarters.jpg"/>
+        </view>
+        <view class="row-spacer oa-row theme-name">
+          <text class="theme-title">{{ item.label }}</text>
+          <text v-if="item.key===defaultTheme" class="meta">默认主题</text>
+        </view>
+        <view v-if="item.key===themeKey(profile.appearance)" class="theme-check"><DeskIcon name="check" :size="21"/></view>
+      </button>
+    </view>
+    <text class="row-meta" role="status">{{ feedback || '主题与网页端同步' }}</text>
+  </view>
+  <view v-else class="section">
+    <view class="section-head"><text class="section-title">个人资料</text><button v-if="!editing" class="link" @tap="edit">编辑资料</button></view>
+    <view v-if="editing" class="form-panel">
+      <text class="field-label">姓名</text><input aria-label="姓名" class="input" v-model="name" maxlength="80" />
+      <text class="field-label">办公电话</text><input aria-label="办公电话" class="input" v-model="phone" maxlength="48" placeholder-class="hint-text" placeholder="填写对同事公开的联系电话" />
+      <view class="button-row"><button class="secondary" :disabled="busy" @tap="editing = false">取消</button><button class="primary" :disabled="busy || !name.trim()" @tap="save">保存资料</button></view>
+    </view>
+    <view v-else class="kv-panel">
+      <view class="kv"><text class="muted">姓名</text><text class="kv-value">{{ profile.displayName }}</text></view>
+      <view class="kv"><text class="muted">办公电话</text><text>{{ profile.phone || '尚未填写' }}</text></view></view>
+    <text v-if="feedback" class="row-meta">{{ feedback }}</text>
+  </view>
+</template>

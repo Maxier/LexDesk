@@ -6,13 +6,14 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from '../apps/web/node_modules/vite/dist/node/index.js'
 import { chromium } from '../apps/web/node_modules/playwright-core/index.mjs'
 import { login } from './session.mjs'
+import { exerciseBranches } from './approval-branches.mjs'
 
 async function result(res, expected = 200) {
   const text = await res.text()
   assert.equal(res.status, expected, text.slice(0, 500))
   return text ? JSON.parse(text) : undefined
 }
-test('发布表单与流程、按团队发现入口，历史申请补交时保留绑定版本', async () => {
+test('发布表单与流程、按团队发现入口，历史申请补交时保留绑定版本', async t => {
   const admin = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
   const reviewer = await login('lawyer.b', process.env.LEXDESK_CONFIG_TEST_B)
   const components = await result(await admin.get('/api/config/forms/components'))
@@ -61,7 +62,6 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
     result(
       await user.write('/api/oa/approval/commands', 'POST', {
         requestId: randomUUID(),
-        revision: (await workspace(user)).revision,
         command,
       }),
       status,
@@ -105,7 +105,8 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
   assert.deepEqual(blocked.nodes.map(n=>[n.name,n.people.map(p=>p.id)]),[['采购复核',[qualified]],['同团队终审',[]]])
   assert.match(JSON.stringify(await write(admin,blockedCommand,400)),/同团队终审/)
   const after = await workspace(admin)
-  assert.equal(after.revision,before.revision)
+  assert.equal(after.store.serial,before.store.serial)
+  assert.deepEqual(after.store.rows.map(r=>r.id),before.store.rows.map(r=>r.id))
   assert.ok(!after.store.rows.some(r=>r.title===blockedCommand.values.$title))
   const amountForm=randomUUID(), amountPath='/api/config/forms/'+amountForm
   await result(await admin.write(amountPath,'PUT',{name:'金额预检单',revision:0,
@@ -129,6 +130,12 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
   assert.equal(alternate.alternate,true)
   assert.deepEqual(alternate.people,[])
   await write(admin, { ...cmd, values: { ...cmd.values, urgency: '非法选项' } }, 400)
+  await t.test('自定义申请撤回、退补、按原表重提及拒绝',async()=>{
+    const request = {...cmd,values:{...cmd.values,$title:'采购审批退出分支'}}
+    await write(admin,request)
+    const task = (await result(await reviewer.get('/api/oa/approval/pages/pending'))).find(t=>t.title===request.values.$title)
+    await exerciseBranches(admin,reviewer,task.data.source,prior=>write(admin,{...request,id:prior.id}))
+  })
   await write(admin, cmd)
   const tasks = async () => await result(await reviewer.get('/api/oa/approval/pages/pending'))
   const task = (await tasks()).find((t) => t.title === '设备更新申请')
@@ -164,31 +171,36 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
   assert.equal(JSON.parse(done.data.snapshot).answers.reason, '更换两台设备')
   assert.equal((await result(await admin.get(formPath + '/versions/1'))).fields[0].label, '采购事由')
   const office = randomUUID()
-  await saveGraph(office, '外勤登记审批', { ...graph, business: '日常申请', formVersion: 2 })
+  const {formId, formVersion, ...nativeGraph} = graph
+  const flowCatalog = await result(await admin.get('/api/config/flows'))
+  assert.deepEqual(flowCatalog.builtInBusinesses,
+    ['受案', '开函', '用章', '合同审查意见书', '开票', '退押', '归档', '报销', '借阅', '日常申请', '项目审批'])
+  await result(await admin.write(flowers + office, 'PUT', {
+    name:'外勤登记审批', revision:0, graph:{...graph,business:'日常申请'},
+  }),400)
+  await result(await admin.write(flowers + randomUUID(), 'PUT', {
+    name:'　 ', revision:0, graph,
+  }),400)
+  await saveGraph(office, '外勤登记审批', { ...nativeGraph, business: '日常申请' })
   await result(await publishGraph(office, 1))
-  const bound = (await catalog(admin)).find((x) => x.flowId === office)
+  assert.ok(!(await catalog(admin)).some(x => x.flowId === office))
   const officeCommand = {
     type: 'save',
     kind: 'office',
     send: true,
-    values: { title: '带表单的外勤', type: '外勤', day: '2026-11-21', team, content: '调取案卷' },
+    values: { title: '系统内置外勤', type: '外勤', day: '2026-11-21', team, content: '调取案卷' },
   }
   const officeWrite = async (command, status) =>
     result(
       await admin.write('/api/oa/office/commands', 'POST', {
         requestId: randomUUID(),
-        revision: (await workspace(admin)).revision,
         command,
       }),
       status,
     )
-  await officeWrite(officeCommand, 400)
-  await officeWrite(
-    { ...officeCommand, form: { releaseId: bound.releaseId, answers: { reason: '前往档案馆' } } },
-    204,
-  )
-  const officeTask = (await tasks()).find((t) => t.title === '带表单的外勤')
-  assert.equal(JSON.parse(JSON.parse(officeTask.data.snapshot).applicationForm).definition.formVersion, 2)
+  await officeWrite(officeCommand, 204)
+  const officeTask = (await tasks()).find((t) => t.title === '系统内置外勤')
+  assert.equal(JSON.parse(officeTask.data.snapshot).applicationForm, undefined)
   await write(reviewer, { type: 'action', id: officeTask.id, action: '通过' })
   const nativeId = randomUUID(), nativeFlow = randomUUID()
   const nativePath = '/api/config/forms/' + nativeId
@@ -230,33 +242,35 @@ test('发布表单与流程、按团队发现入口，历史申请补交时保�
   await result(await admin.write(flowers + intakeFlow, 'PUT', {
     name:'受案验收审批', revision:0, graph:{...graph,business:'受案'},
   }),400)
-  const {formId, formVersion, ...nativeGraph} = graph
   await saveGraph(intakeFlow,'受案验收审批',{...nativeGraph,business:'受案'})
   await result(await publishGraph(intakeFlow,1))
   assert.ok(!(await catalog(admin)).some(d=>d.business==='受案'))
-  const files = await Promise.all(['委托合同.pdf','笔录.pdf','风险告知书.pdf'].map(name=>upload(admin,name)))
+  const files = await Promise.all(['签字扫描件.pdf','笔录.pdf','风险告知书.pdf'].map(name=>upload(admin,name)))
   const valuesForCase = {title:'专用受案台账核验',type:'民事',client:'甲方、共同委托方',opponent:'乙方',
     subject:'合同履行',team,lawyer:mine.id,feeType:'固定收费',amount:'2420.55',feeBasis:'委托协议',
-    applied:'2026-11-20',signed:'2026-11-19',interview:'2026-11-18',materials:files.join('、')}
+    applied:'2026-11-20',signed:'2026-11-19',interview:'2026-11-18',contractFiles:files[0],otherFiles:files.slice(1).join('、')}
   const caseCommand = async (command,status=204) => result(await admin.write('/api/oa/cases/commands','POST',{
-    requestId:randomUUID(),revision:(await workspace(admin)).revision,command}),status)
+    requestId:randomUUID(),command}),status)
   const saveCase = {type:'save',kind:'intake',values:valuesForCase}
   await caseCommand({...saveCase,form:{releaseId:'1',answers:{title:'旧答案'}}},400)
   await caseCommand(saveCase)
   const savedCase = (await workspace(admin)).store.rows.find(r=>r.kind==='intake' && r.title===valuesForCase.title)
   assert.equal(savedCase.status,'草稿')
-  await caseCommand({...saveCase,id:savedCase.id,send:true,values:{...valuesForCase,materials:files[0]}},400)
-  await caseCommand({...saveCase,id:savedCase.id,send:true})
+  await caseCommand({...saveCase,id:savedCase.id,send:true,original:valuesForCase,values:{contractFiles:''}},400)
+  await caseCommand({...saveCase,id:savedCase.id,send:true,original:valuesForCase,values:{team:'',otherFiles:''}})
   const appliedCase = (await workspace(admin)).store.rows.find(r=>r.id===savedCase.id)
   assert.equal(appliedCase.data.amount,'2420.55')
   assert.equal(appliedCase.data.client,'甲方、共同委托方')
-  assert.equal(appliedCase.team,team)
+  assert.equal(appliedCase.team,'')
+  assert.equal(appliedCase.data.materials,files[0])
   const caseTask = (await tasks()).find(r=>r.data.source===savedCase.id)
+  assert.equal(caseTask.team,'')
   assert.ok(caseTask.data.instanceId)
   assert.equal(JSON.parse(caseTask.data.snapshot).applicationForm,undefined)
   await write(reviewer,{type:'action',id:caseTask.id,action:'退补',values:{note:'请更正案由'}})
   assert.equal((await workspace(admin)).store.rows.find(r=>r.id===savedCase.id).status,'待补正')
-  await caseCommand({...saveCase,id:savedCase.id,send:true,values:{...valuesForCase,subject:'已补正的合同履行事项'}})
+  await caseCommand({...saveCase,id:savedCase.id,send:true,original:{subject:valuesForCase.subject,otherFiles:''},
+    values:{subject:'已补正的合同履行事项',otherFiles:valuesForCase.otherFiles}})
   const resubmitted = (await tasks()).find(r=>r.data.source===savedCase.id)
   assert.equal(JSON.parse(resubmitted.data.snapshot).subject,'已补正的合同履行事项')
   assert.equal(JSON.parse(resubmitted.data.snapshot).applicationForm,undefined)
@@ -316,7 +330,7 @@ async function verifyBrowser() {
     await page.getByLabel('账号', { exact: true }).fill('admin')
     await page.getByLabel('密码', { exact: true }).fill(process.env.LEXDESK_CONFIG_TEST_A)
     await page.getByRole('button', { name: /登\s*录/ }).click()
-    await page.locator('.home-page').waitFor()
+    await page.locator('.home-page, .hz-home').waitFor()
     for (const [route, button] of [['cases/intake','新增受案申请'],['approval/launch','发起受案验收审批']]) {
       await page.goto(base + '/#/' + route)
       await page.getByRole('button',{name:new RegExp(button + '$')}).click()
@@ -409,13 +423,23 @@ async function verifyBrowser() {
     await columns.nth(1).getByText('多行输入框', {exact:true}).waitFor()
     await page.getByLabel('返回表单列表').click()
     await page.getByRole('link', { name: '流程配置', exact: true }).click()
+    const builtInFlow = page.getByRole('row').filter({hasText:'外勤登记审批'})
+    await builtInFlow.getByRole('cell',{name:'系统内置',exact:true}).waitFor()
+    await builtInFlow.getByRole('button',{name:'设计流程'}).click()
+    await page.getByText('申请表单版本',{exact:true}).waitFor()
+    await page.getByText('系统内置',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('combobox',{name:'申请表单版本'}).count(),0)
+    await page.getByRole('button',{name:'返回流程列表'}).click()
     await page.getByRole('button', { name: '新建流程' }).click()
     await page.getByLabel('适用业务', { exact: true }).click()
+    await page.locator('.ant-select-dropdown:visible').getByText('退押', { exact: true }).waitFor()
+    await page.locator('.ant-select-dropdown:visible').getByText('合同审查意见书', { exact: true }).waitFor()
     await page.locator('.ant-select-dropdown:visible').getByText('自定义申请', { exact: true }).click()
     await page.getByRole('button', { name: '下一步' }).click()
-    await page.getByLabel('修改流程名称').click()
-    await page.getByLabel('流程名称', { exact: true }).fill('培训审批')
-    await page.getByLabel('流程名称', { exact: true }).press('Enter')
+    await page.getByText('请输入自定义流程名称',{exact:true}).waitFor()
+    await page.getByLabel('自定义流程名称', { exact: true }).fill('  培训审批  ')
+    await page.getByRole('button', { name: '下一步' }).click()
+    await page.getByRole('heading',{name:'培训审批',exact:true}).waitFor()
     await page.getByLabel('申请表单版本').click()
     await page.locator('.ant-select-dropdown:visible').getByText('培训登记表 · V1', { exact: true }).click()
     await page.locator('.react-flow__node').filter({ hasText: '业务审批' }).click()
@@ -425,13 +449,15 @@ async function verifyBrowser() {
     await page.getByRole('button', { name: '保存草稿' }).click()
     await page.getByRole('button', { name: '发布为自定义申请流程' }).click()
     await page.getByText(/培训审批」已发布 V1/).waitFor()
+    await page.getByRole('button',{name:'返回流程列表'}).click()
+    await page.getByRole('row').filter({hasText:'培训审批'}).getByRole('cell',{name:'自定义',exact:true}).waitFor()
     await page.goto(base + '/#/approval/launch')
     await page.getByRole('button', { name: '发起外勤登记审批', exact: true }).click()
     const office = page.getByRole('dialog', { name: '新增办公事项' })
-    await office.getByLabel('采购说明 V2').waitFor()
+    await office.getByLabel('事项名称').waitFor()
+    assert.equal(await office.getByLabel('采购说明 V2').count(),0)
     await office.getByLabel('事项名称').fill('网页外勤申请')
     await office.getByLabel('事由／工作内容').fill('取证')
-    await office.getByLabel('采购说明 V2').fill('申请便携扫描设备')
     await office.getByRole('button', { name: '提交申请' }).click()
     await page.getByRole('button',{name:'确认发起'}).click()
     await office.waitFor({ state: 'hidden' })

@@ -3,6 +3,7 @@ import { RecordHeader } from '../demo/RecordHeader'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Checkbox, Form, Input, Popconfirm, Select, Space, Switch, Table, Tag } from 'antd'
 import { configApi, problem } from './api'
+import RoleMemberPicker, { type RoleMember } from './RoleMemberPicker'
 
 type Scope = 'self' | 'team' | 'custom' | 'firm'
 type Role = {
@@ -16,8 +17,7 @@ type Role = {
   directoryScope?: Scope
   directoryTeamIds?: string[]
 }
-type Person = { id: string; username: string; label: string; enabled: boolean }
-export type RoleCatalog = { roles: Role[]; members: Person[]; teams: { id: string; name: string }[]; operations: Record<string, string> }
+export type RoleCatalog = { roles: Role[]; members: RoleMember[]; teams: { id: string; name: string }[]; operations: Record<string, string> }
 
 const scopeLabels: Record<Scope, string> = { self: '仅本人', team: '本人及所在团队', custom: '本人及指定团队', firm: '本律所全部成员' }
 const operationGroups = [
@@ -34,8 +34,6 @@ export default function RolesPanel({ onSaved }: { onSaved: () => void }) {
   const [notice, setNotice] = useState('')
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('all')
-  const [memberQuery, setMemberQuery] = useState('')
-  const [onlySelected, setOnlySelected] = useState(false)
 
   async function load() { setData(await configApi<RoleCatalog>('roles')) }
   useEffect(() => { void load().catch(e => setError(problem(e))) }, [])
@@ -90,8 +88,6 @@ export default function RolesPanel({ onSaved }: { onSaved: () => void }) {
   function open(role: Role) {
     setError('')
     setNotice('')
-    setMemberQuery('')
-    setOnlySelected(false)
     setEdit(role)
   }
 
@@ -102,9 +98,6 @@ export default function RolesPanel({ onSaved }: { onSaved: () => void }) {
   const search = query.trim().toLowerCase()
   const filtered = roles.filter(role => (status === 'all' || (status === 'enabled') === role.enabled) &&
     (role.name.toLowerCase().includes(search) || role.description?.toLowerCase().includes(search)))
-  const memberSearch = memberQuery.trim().toLowerCase()
-  const filteredMembers = members.filter(m => (!onlySelected || edit?.memberIds.includes(m.id)) &&
-    (m.label.toLowerCase().includes(memberSearch) || m.username.includes(memberSearch)))
   const errorBox = error && <Alert type="error" title={error} showIcon/>
   const customScopeMissing = edit?.directoryScope === 'custom' && !edit.directoryTeamIds?.length
 
@@ -193,19 +186,8 @@ export default function RolesPanel({ onSaved }: { onSaved: () => void }) {
               </Form.Item>}
             </div></div>}
             </>},
-            {title:'授权成员',content:<>
-            <div className="role-member-tools">
-              <Input aria-label="搜索成员" placeholder="按姓名或账号搜索" value={memberQuery} allowClear
-                onChange={e => setMemberQuery(e.target.value)}/>
-              <Checkbox checked={onlySelected} onChange={e => setOnlySelected(e.target.checked)}>只看已授权（{edit.memberIds.length}）</Checkbox>
-            </div>
-            <Table<Person> size="small" rowKey="id" scroll={{x:320}} pagination={{ pageSize: 8, hideOnSinglePage: true, showSizeChanger: false }}
-              dataSource={filteredMembers} rowSelection={{ selectedRowKeys: edit.memberIds, preserveSelectedRowKeys: true,
-                getCheckboxProps: () => ({ disabled: busy }),
-                onChange: keys => setEdit({ ...edit, memberIds: keys.map(String) }) }}
-              columns={[{ title: '姓名', render: (_, m) => <Space>{m.label}{!m.enabled && <Tag>停用</Tag>}</Space> },
-                { title: '账号', dataIndex: 'username' }]}/>
-            </>},
+            {title:'授权成员',content:<RoleMemberPicker members={members} value={edit.memberIds} disabled={busy}
+              onChange={memberIds => setEdit({ ...edit, memberIds })}/>},
           ]}/>
         </Form>
       </>}

@@ -4,6 +4,54 @@
   gap: 16px;
   align-items: start;
 }
+.dictionary-page .dictionary-list {
+  max-height: calc(100vh - 265px);
+  min-height: 240px;
+  overflow: auto;
+  padding: 0 4px;
+}
+.dictionary-list h3 {
+  font-size: 12px;
+  color: var(--lex-secondary, #64748b);
+  font-weight: 500;
+  margin: 12px 10px 6px;
+}
+.dictionary-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  overflow-wrap: anywhere;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 10px;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.dictionary-list button:hover { background: color-mix(in srgb, currentColor 5%, transparent); }
+.dictionary-list button[aria-pressed=true] {
+  font-weight: 600;
+  color: var(--lex-accent, #0958d9);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.dictionary-list small { opacity: .75; font-variant-numeric: tabular-nums; }
+.dictionary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 32px;
+  margin-bottom: 20px;
+  color: var(--lex-secondary, #64748b);
+}
+.dictionary-meta code { overflow-wrap: anywhere; }
+.dictionary-page .dictionary-note { margin: 18px 0 0; font-size: 13px; }
+@media (max-width: 840px) {
+  .dictionary-page.settings-split { grid-template-columns: minmax(0, 1fr); }
+  .dictionary-page .dictionary-list { max-height: 180px; min-height: 0; }
+}
 .settings-split > *,
 .settings-detail-column,
 .settings-table,
@@ -59,7 +107,7 @@
   color: var(--lex-accent, #0958d9);
 }
 .settings-tree .ant-tree-iconEle {
-  color: #7890ac;
+  color: var(--lex-secondary);
   flex-shrink: 0;
 }
 .settings-tree .ant-tree-indent-unit {
@@ -104,6 +152,9 @@
   width: 1px;
   height: 14px;
 }
+.list-filter-region { width: 100%; min-width: 0; container: list-filters / inline-size; }
+.filter-fields { display: contents; }
+.settings-filters .filter-disclosure { display: none; }
 .settings-filters {
   display: flex;
   flex-wrap: wrap;
@@ -206,7 +257,7 @@
   font-size: 11px;
 }
 .permission-no {
-  color: #a3aebb;
+  color: var(--lex-secondary);
   font-size: 11px;
 }
 .settings-panel .preview-person {
@@ -435,4 +486,18 @@
 @media (max-width: 575px) {
   .studio-document { width: 100%; }
   .studio-preview-label { display: none; }
+}
+
+@container list-filters (max-width: 540px) {
+  .list-filter-region .settings-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+  .list-filter-region .settings-search { flex: 1 1 0; min-width: 0; width: auto; }
+  .settings-filters .filter-disclosure { display: inline-flex; }
+  .filter-fields { display: none; }
+  .filter-fields[data-open="true"] {
+    flex: 1 0 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center; gap: 8px; padding-block-start: 4px;
+  }
+  .settings-filters .filter-fields > .ant-select { width: 100%; min-width: 0; }
+  .settings-filters .filter-fields > .ant-picker { grid-column: 1 / -1; width: 100%; }
+  .filter-fields > .ant-btn { justify-self: start; }
 }

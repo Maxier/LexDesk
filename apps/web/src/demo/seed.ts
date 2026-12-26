@@ -2,9 +2,11 @@ import { join, type Data, type Row, type Store } from './catalog'
 import { day } from '../domain/format'
 export * from '../domain/format'
 import { installDefaults } from '../domain/defaults'
+import { assignDemoIntakeNumber } from '../domain/model'
 export { homePages } from '../domain/defaults'
 export function seed(): Store {
   const rows: Row[] = []
+  const store: Store = { version: 5, serial: 100, rows, flowRoutes:[{business:'受案',team:''}] }
   function add(
     kind: string,
     id: string,
@@ -44,7 +46,7 @@ export function seed(): Store {
       type: id[0] === 't' ? '办案团队' : '部门',
       leader: id === 't2' ? 'p4' : 'p1',
     })
-  installDefaults(add)
+  installDefaults(add,true)
   const people = [
     ['p1', '林知远', 'director、reviewer、lead', 'd1', 't1'],
     ['p2', '陈思宁', 'lawyer、reviewer', 'd1', 't1'],
@@ -202,13 +204,16 @@ export function seed(): Store {
       applied: day(-18 + i),
       signed: day(-19 + i),
       interview: day(-18 + i),
+      contractFiles: '示例委托合同.pdf',
+      otherFiles: '示例笔录.pdf、示例风险告知书.pdf',
       materials: '示例委托合同.pdf、示例笔录.pdf、示例风险告知书.pdf',
       feeBasis: '试点收费指引 V1',
       approved: day(-7 + i),
     }
+    const application = add('intake', 'case' + i, n, status, data, owner, team, '', -16 + i)
+    assignDemoIntakeNumber(store, application)
     if (!['审批中', '待补正', '草稿'].includes(status))
-      data.caseNo = '（' + day().slice(0, 4) + '）明律字第' + String(31 + i).padStart(3, '0') + '号'
-    add('intake', 'case' + i, n, status, data, owner, team, '', -16 + i)
+      data.caseNo = data.intakeNo || '（' + day().slice(0, 4) + '）明律字第' + String(31 + i).padStart(3, '0') + '号'
   })
   function task(
     id: string,
@@ -558,5 +563,5 @@ export function seed(): Store {
         )
         .map((x) => x.id),
     )
-  return { version: 3, serial: 100, rows }
+  return store
 }

@@ -44,5 +44,26 @@ export function businessDiagram(row: Row, roles: RoleOption[]): Graph {
     } else next=approval
   }
   link('start',next)
-  return graph
+  return f.process==='开函' ? withDepositReview(graph,roles) : graph
+}
+
+// Preserve the existing approval chain on both exits. Only an unpaid first letter visits finance.
+export function withDepositReview(graph:Graph,roles:RoleOption[]):Graph{
+  if(graph.business!=='开函'||graph.nodes.some(n=>n.field==='letterDeposit'))return graph
+  const start=graph.nodes.find(n=>n.kind==='start')
+  const exit=graph.edges.find(e=>e.source===start?.id)
+  const finance=roles.find(r=>r.businessKey==='finance')
+  if(!start||!exit||!finance)throw Error('请先检查开函起点与财务岗位')
+  if(graph.nodes.some(n=>['depositCheck','depositFinance'].includes(n.id)))throw Error('开函流程存在同名节点，请在流程设计器中核对')
+  return {...graph,nodes:[
+    ...graph.nodes.map(n=>n===start?n:{...n,x:n.x+440}),
+    {id:'depositCheck',kind:'condition',label:'是否需核押',field:'letterDeposit',operator:'eq',value:'待核押',x:start.x+220,y:start.y},
+    {id:'depositFinance',kind:'approval',label:'财务核验首函押金',roleIds:[finance.id],approvalMode:'any',candidateScope:'firm',excludeApplicant:true,x:start.x+440,y:start.y+160}
+  ],edges:[
+    ...graph.edges.filter(e=>e!==exit),
+    {source:start.id,target:'depositCheck',branch:''},
+    {source:'depositCheck',target:'depositFinance',branch:'yes'},
+    {source:'depositCheck',target:exit.target,branch:'no'},
+    {source:'depositFinance',target:exit.target,branch:''}
+  ]}
 }

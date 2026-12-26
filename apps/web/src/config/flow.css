@@ -35,7 +35,7 @@
 .flow-page .config-empty { padding: 50px 16px; }
 .flow-page .flow-workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(312px, 24%, 356px); gap: 12px; }
 .canvas-wrap { position: relative; min-width: 0; overflow: hidden; }
-.flow-page .canvas-wrap { background: var(--glass-well); }
+.flow-page .canvas-wrap { background: var(--glass-panel); }
 .flow-page .canvas { height: var(--canvas-height); --xy-background-color: transparent; }
 .graph-tools, .property-heading { box-sizing: border-box; min-height: var(--toolbar-height); border-bottom: 1px solid var(--glass-edge); background: var(--glass-pane); }
 .graph-tools { gap: 8px; flex-wrap: wrap; padding: 8px 16px; }
@@ -70,14 +70,14 @@
 .policy-rules, .property-routing { padding-top: 14px; border-top: 1px solid var(--line); }
 .policy-rules h3, .property-routing h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .flow-page .switch-row { justify-content: space-between; gap: 12px; min-height: 35px; font-size: 14px; }
-.approval-options { font-size: 13px; margin-bottom: 14px; border-radius: 6px; background: var(--lex-raised, #f6f8fb); padding: 8px 10px; }
+.approval-options { font-size: 13px; margin-bottom: 14px; border-radius: var(--glass-control-radius); background: var(--lex-raised, #f6f8fb); padding: 8px 10px; }
 .approval-options summary { cursor: pointer; color: var(--muted); }
 .approval-options[open] summary { margin-bottom: 12px; }
 .property-routing > .switch-row { margin-bottom: 8px; }
 
 .flow-node {
-  --node-tone: #1677ff;
-  --node-tint: #eaf3ff;
+  --node-tone: var(--lex-accent);
+  --node-tint: var(--lex-selected);
   position: relative;
   display: flex;
   align-items: center;
@@ -99,9 +99,13 @@
 .node-text { min-width: 0; }
 .flow-node strong, .node-detail { display: block; overflow-wrap: anywhere; }
 .flow-node strong { font-size: 14px; font-weight: 600; line-height: 1.4; }
-.node-detail { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.node-detail { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .node-assignees { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preview-node .flow-node { box-shadow: 0 0 0 3px #99c8ff; }
+[data-theme="dark"] .flow-node .node-icon {
+  background: color-mix(in srgb, var(--node-tone) 18%, var(--lex-surface));
+  color: color-mix(in srgb, var(--node-tone) 34%, white);
+}
 .flow-node .react-flow__handle { width: 9px; height: 9px; background: var(--node-tone); border-color: white; }
 .flow-node .react-flow__handle.approved { background: #278069; }
 .flow-node .react-flow__handle.rejected { background: #b65047; }
@@ -125,7 +129,7 @@
 .canvas .react-flow__edge.approved .react-flow__edge-path { stroke: #478474; }
 .canvas .react-flow__edge.rejected .react-flow__edge-path { stroke: #af7771; }
 .canvas .react-flow__edge.selected .react-flow__edge-path,
-.canvas .preview-path .react-flow__edge.animated .react-flow__edge-path { stroke: #1677ff; stroke-width: 3; }
+.canvas .preview-path .react-flow__edge.animated .react-flow__edge-path { stroke: var(--lex-accent); stroke-width: 3; }
 .canvas .react-flow__edge-text { fill: var(--lex-text, #263e59); font-size: 12px; }
 .canvas .react-flow__edge-textbg { fill: var(--lex-surface, white); }
 

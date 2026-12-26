@@ -9,24 +9,6 @@
     background: linear-gradient(145deg, #625bf4, var(--lex-accent) 78%);
   }
   .lex-workbench .workspace .dashboard-card { background: var(--glass-sheen), var(--glass-panel); }
-  .home-page { --home-section-gap: clamp(16px, 1.25vw, 20px); }
-  .home-overview { margin-block-end: var(--home-section-gap); }
-  .home-overview:has(.case-overview) {
-    display: grid;
-    grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
-    gap: var(--home-section-gap);
-  }
-  .home-overview .metrics { gap: clamp(12px, 1vw, 14px); margin: 0; }
-  .home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-page .metric {
-    display: grid;
-    align-content: start;
-    padding: 12px 17px;
-    min-width: 0;
-  }
-  .home-page .metric-icon { background: transparent; height: 22px; width: 22px; font-size: 17px; }
-  .metric > strong { font-size: 34px; font-weight: 550; margin: 3px 0; line-height: 1.05; }
-  .metric-foot { border: 0; padding: 0; }
   .cockpit-widgets {
     display: grid;
     grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr) minmax(0, 1.05fr);
@@ -75,6 +57,34 @@
     color: var(--lex-nav-on-active);
     border-radius: var(--glass-control-radius);
   }
+}
+.home-page { container: dashboard / inline-size; --home-section-gap: clamp(14px, 1.25vw, 20px); }
+.home-overview { margin-block-end: var(--home-section-gap); }
+.home-overview:has(.case-overview) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
+  gap: var(--home-section-gap);
+}
+.home-overview .metrics { gap: clamp(12px, 1vw, 14px); margin: 0; }
+.home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home-page .metric {
+  display: grid;
+  align-content: start;
+  padding: 12px 17px;
+  min-width: 0;
+}
+.home-page .metric-icon { background: transparent; height: 22px; width: 22px; font-size: 17px; }
+.home-page .metric > strong { font-variant-numeric: tabular-nums; font-size: 34px; font-weight: 550; margin: 3px 0; line-height: 1.05; }
+.home-page .metric-foot { border: 0; padding: 0; }
+
+@container dashboard (max-width: 860px) {
+  .home-overview:has(.case-overview) { grid-template-columns: minmax(0, 1fr); }
+  .home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); }
+}
+@container dashboard (max-width: 540px) {
+  .home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-page .metric { padding: 12px; }
+  .metric-foot { line-height: 1.5; }
 }
 .case-overview {
   display: flex;
@@ -156,16 +166,48 @@
 .case-file-number, .case-file-empty { font-size: 12px; color: var(--lex-secondary); overflow-wrap: anywhere; }
 .case-file:hover strong { color: var(--lex-accent); }
 .case-file:focus-visible { outline: 2px solid var(--lex-accent); outline-offset: 3px; }
+
+/* A single overview groups case volume and its counters on the white workspace. */
+:root[data-material="white"] {
+  .home-overview:has(.case-overview) {
+    gap: 0;
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--glass-radius);
+    background: var(--lex-surface);
+    box-shadow: var(--glass-lighting);
+  }
+  .home-overview .case-overview {
+    background: transparent; border: 0; box-shadow: none; backdrop-filter: none;
+  }
+  .home-overview:has(.case-overview) .metrics {
+    margin: 14px 0; padding: 0 12px; gap: 4px; border-inline-start: 1px solid var(--lex-line);
+  }
+  .lex-workbench .home-overview:has(.case-overview) .metric {
+    padding: 12px 14px; border: 0; border-radius: 12px; background: transparent; box-shadow: none;
+  }
+  .case-meter { mask-image: none; border-radius: 99px; overflow: hidden; }
+  .case-meter i { height: 5px; }
+  .case-file, .case-file::before { background: var(--lex-bg); }
+  .case-file { box-shadow: none; }
+  .home-page .dashboard-card .ant-card-head { border-bottom: 0; }
+  .home-page .dashboard-card .ant-card-head-title { font-weight: 650; }
+  .home-page .shortcuts button { border-radius: var(--glass-control-radius); }
+}
+@media (hover: hover) {
+  :root[data-material="white"] .lex-workbench .home-overview:has(.case-overview) .metric:hover { background: var(--lex-raised); }
+}
+@container dashboard (max-width: 860px) {
+  :root[data-material="white"] .home-overview:has(.case-overview) .metrics {
+    margin: 0 12px 8px; padding: 6px 0 0; border-inline-start: 0; border-top: 1px solid var(--lex-line);
+  }
+}
 @media (max-width: 1060px) {
-  :root[data-material="cockpit"] .home-overview:has(.case-overview) { grid-template-columns: 1fr; }
-  :root[data-material="cockpit"] .home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
   :root[data-material="cockpit"] .cockpit-widgets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   :root[data-material="cockpit"] .cockpit-widgets > :first-child { grid-column: auto; }
   :root[data-material="cockpit"] .cockpit-widgets > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 767px) {
   :root[data-material="cockpit"] .cockpit-widgets { grid-template-columns: minmax(0, 1fr); }
-  :root[data-material="cockpit"] .home-overview:has(.case-overview) .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .case-overview { padding: 14px; }
   .case-overview-body { gap: 12px; grid-template-columns: minmax(76px, .65fr) minmax(0, 1fr); }
   .case-file { padding: 12px; }

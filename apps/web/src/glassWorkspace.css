@@ -35,7 +35,7 @@
   padding: 2px 6px;
   border-radius: 22px;
 }
-.workspace-account .ant-btn { flex-shrink: 0; border-radius: 50%; }
+.workspace-account .ant-btn { flex-shrink: 0; border-radius: 999px; }
 .workspace-account .profile { min-width: 0; border: 0; }
 .workspace-account .profile > span:nth-child(2) {
   max-width: 10em;
@@ -68,6 +68,69 @@
   -webkit-backdrop-filter: var(--glass-frost);
   backdrop-filter: var(--glass-lens);
 }
+.workspace .workspace-account {
+  border-radius: 999px;
+  color: var(--lex-text);
+  background: var(--glass-solid);
+  border-color: var(--glass-edge);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+    .workspace .workspace-account {
+      background:
+        radial-gradient(ellipse 64px 45px at var(--shine-x, 18%) var(--shine-y, 0%), var(--glass-reflection), transparent),
+        linear-gradient(155deg, var(--glass-glint), transparent 40% 72%, var(--glass-edge)),
+        color-mix(in srgb, var(--glass-pane) 54%, transparent);
+      box-shadow: inset 0 1px 1px var(--glass-rim), inset 0 -1px 1px var(--glass-shade),
+        0 3px 9px -5px var(--glass-shade);
+    }
+  }
+}
+.workspace-account .profile {
+  position: relative;
+  border-radius: 999px;
+  margin-inline-start: 5px;
+  padding: 3px 8px 3px 6px;
+  gap: 7px;
+  -webkit-tap-highlight-color: transparent;
+}
+.workspace-account .profile::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -5px;
+  top: 25%;
+  height: 50%;
+  border-inline-start: 1px solid color-mix(in srgb, var(--lex-secondary) 26%, transparent);
+  pointer-events: none;
+}
+.workspace-account .profile:is(:active, [aria-expanded=true]) {
+  background-color: var(--glass-panel);
+}
+.workspace-account .profile[aria-expanded=true] > .anticon { rotate: 180deg; }
+@media (hover: hover) {
+  .workspace-account .profile:hover { background-color: var(--glass-panel); }
+}
+.workspace-account-menu .ant-dropdown-menu {
+  min-width: 148px;
+  max-width: min(20rem, calc(100vw - 24px));
+}
+.workspace-account-menu .ant-dropdown-menu-item-group-title {
+  color: var(--lex-secondary);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-account .profile > .anticon { transition: rotate 180ms ease-out; }
+  .workspace-account-menu { transform-origin: right top; }
+  .workspace-account-menu.ant-dropdown-placement-topRight { transform-origin: right bottom; }
+  .lex-account-popup-enter-active, .lex-account-popup-appear-active {
+    animation: lex-account-unfold 170ms cubic-bezier(.2,.8,.2,1) both;
+  }
+  .lex-account-popup-leave-active { animation: lex-account-unfold 110ms ease-in reverse both; }
+  @keyframes lex-account-unfold {
+    from { opacity: 0; transform: scale(.92); }
+    to { opacity: 1; transform: scale(1); }
+  }
+}
 .lex-login .lex-login-content { border-radius: calc(var(--glass-radius) + 6px); }
 .lex-workbench .brand-symbol {
   border-radius: 11px;
@@ -93,7 +156,7 @@
     height: calc(100dvh - 20px);
     border-radius: var(--glass-radius);
   }
-  .lex-workbench .workspace { padding-inline: clamp(24px, 2.4vw, 40px); }
+  .lex-workbench .workspace { padding-inline: clamp(20px, 2vw, 36px); }
   .lex-workbench .workspace:has(.home-page) {
     --home-gutter: clamp(18px, 1.85vw, 36px);
     max-width: none;
@@ -113,17 +176,10 @@
   -webkit-backdrop-filter: var(--glass-frost);
   backdrop-filter: var(--glass-frost);
 }
-.lex-workbench .workspace :is(.dashboard-card, .metric) {
-  background: var(--glass-sheen), var(--glass-pane);
+.lex-workbench .workspace .dashboard-card {
+  background: var(--glass-panel);
 }
 .lex-workbench .workspace .ant-card-head { border-bottom-color: var(--lex-line); }
-.workspace :is(.ant-card:not(.ant-card .ant-card, .filter-card), .ant-pro-table > .ant-pro-card, .settings-panel, .settings-directory),
-.shell main > .workspace-view > section > .ant-card,
-.studio-editor-frame, .flow-page :is(.canvas-wrap, .properties),
-.lex-drawer :is(.drawer-section, .editor-section) {
-  -webkit-backdrop-filter: var(--glass-diffuse);
-  backdrop-filter: var(--glass-diffuse);
-}
 .studio-editor-frame { border-radius: var(--glass-inner-radius); }
 .workspace :is(.ant-table, .ant-tree, .ant-picker-calendar, .ant-picker-calendar .ant-picker-panel),
 .shell main :is(.ant-table, .ant-tree) { background: transparent; }
@@ -134,7 +190,7 @@
 .ant-table-fix-start-shadow-show .ant-table-cell-fix-start,
 .ant-table-fix-end-shadow-show .ant-table-cell-fix-end { background: var(--glass-solid); }
 .workspace .ant-table-container { border-radius: var(--glass-inner-radius); }
-.workspace .ant-table-thead > tr > th { color: var(--lex-text); }
+.workspace .ant-table-thead > tr > th { color: var(--lex-secondary); font-size: .8125rem; font-weight: 600; }
 .workspace :is(.ant-tag, .ant-segmented, .ant-segmented-item, .count),
 .lex-drawer :is(.ant-tag, .ant-segmented, .ant-segmented-item) { border-radius: 999px; }
 .lex-workbench .workspace .ant-pro-card .ant-pro-card {
@@ -175,6 +231,7 @@
   .ant-drawer-right .lex-drawer { border-radius: var(--glass-radius) 0 0 var(--glass-radius); overflow: hidden; }
 }
 @media (max-width: 767px) {
+  .workspace-toolbar { grid-template-rows: auto 36px; }
   .workspace-topline { flex-wrap: wrap; gap: 6px; }
   .workspace-menu-trigger { flex: none; }
   .workspace-account { gap: 0; padding-inline: 4px; }
@@ -206,13 +263,70 @@
 :is(.workspace, .lex-drawer) :is(.metric, .tool-tile, .report-grid > button, .shortcuts button, .task-title):focus-visible {
   outline: 2px solid var(--lex-accent); outline-offset: 2px;
 }
-@media (prefers-reduced-motion: no-preference) {
-  :is(.lex-workbench .workspace, .lex-drawer) :is(button.metric, .tool-tile, .report-grid > button, .shortcuts button, .task-tile) {
-    transition: transform 140ms ease-out, box-shadow 140ms ease-out, border-color 140ms ease-out;
+@media (hover: hover) and (pointer: fine) {
+  .task-tile[draggable=true]:hover { box-shadow: var(--glass-lighting), 0 3px 8px var(--glass-shade); }
+}
+
+/* Keep focus, selection and group boundaries visible on every surface. */
+:where(.lex-workbench, .shell, .lex-drawer, .ant-modal) :is(button, a, summary, [role="tab"]):focus-visible {
+  outline: 2px solid var(--lex-accent);
+  outline-offset: 2px;
+}
+.workspace .ant-table-wrapper tbody tr:focus-within > td { background-color: var(--lex-selected); }
+.workspace .ant-table-wrapper :is(td, th), .drawer-fields dd, .agenda-time { font-variant-numeric: tabular-nums; }
+.workspace .record-link small { font-size: .75rem; line-height: 1.5; }
+.workspace .ant-segmented-thumb { border-radius: 999px; }
+.workspace-editing .workspace-toolbar { grid-template-rows: auto; padding-block-end: 12px; }
+.workspace .filter-card .ant-card-body { padding: 12px 14px; }
+:where(.dashboard-card, .ant-pro-card) .ant-empty-description { color: var(--lex-secondary); }
+@media (pointer: coarse) {
+  .workspace-account button, .workspace-menu-trigger, .filter-disclosure { min-height: 44px; }
+  .workspace-account .ant-btn-icon-only, .workspace-menu-trigger { min-width: 44px; }
+  .workspace-account .profile { min-width: 44px; justify-content: center; }
+}
+
+.workspace-skip, .workspace-start {
+  position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.workspace-skip:focus-visible {
+  position: fixed; inset: 10px auto auto 12px; z-index: 1010; width: auto; height: auto; clip-path: none;
+  padding: 8px 14px; border-radius: var(--glass-control-radius); background: var(--lex-surface); color: var(--lex-accent);
+  outline: 2px solid var(--lex-accent);
+}
+.workspace .row-action-trigger { min-width: 32px; min-height: 32px; }
+
+:root[data-material="white"] {
+  .workspace .workspace-account {
+    background: var(--glass-pane); border-color: var(--glass-edge); box-shadow: var(--glass-bevel);
   }
-  @media (hover: hover) and (pointer: fine) {
-    .lex-workbench .workspace :is(button.metric, .tool-tile, .report-grid > button, .shortcuts button):hover { transform: translateY(-2px); }
-    .task-tile[draggable=true]:hover { box-shadow: var(--glass-lighting), 0 3px 8px var(--glass-shade); }
+  .lex-workbench .workspace .filter-card {
+    background: var(--lex-surface); box-shadow: none; backdrop-filter: none;
   }
-  .lex-workbench .workspace :is(button.metric, .tool-tile, .report-grid > button, .shortcuts button):active { transform: translateY(1px); }
+  .lex-workbench .workspace .ant-card-head-title,
+  .lex-drawer .ant-drawer-title { color: var(--lex-text); font-weight: 650; }
+  .lex-workbench .workspace .ant-card :is(.ant-table-thead > tr > th) { background: var(--lex-bg); }
+  .lex-drawer.ant-drawer-section .lex-drawer-body { background: var(--lex-bg); }
+  .lex-drawer :is(.drawer-section,.editor-section,.linked-list,.drawer-history) { box-shadow: none; }
+  .lex-drawer.ant-drawer-section, .ant-modal .ant-modal-container { background: var(--lex-surface); backdrop-filter: none; }
+  .ant-modal .ant-modal-container { box-shadow: 0 16px 64px -20px rgb(28 28 32 / 25%); }
+  .workspace-account .ant-avatar { background: var(--lex-raised); color: var(--lex-text); }
+}
+@media (pointer: coarse) {
+  :where(.workspace, .ant-modal, .lex-drawer, .shell, .lex-login) .ant-btn:not(.ant-btn-sm),
+  :where(.workspace, .ant-modal, .lex-drawer) .ant-dropdown-menu-item { min-height: 44px; }
+  :where(.workspace, .ant-modal, .lex-drawer, .shell) .ant-btn-icon-only:not(.ant-btn-sm) { min-width: 44px; }
+}
+
+.ledger-page > .ant-segmented { align-self: flex-start; max-width: 100%; }
+.workspace .report-grid .ant-statistic-title { color: var(--lex-secondary); }
+.workspace .report-grid .ant-statistic-content { font-variant-numeric: tabular-nums; color: var(--lex-text); }
+.workspace .report-grid .ant-statistic-content-suffix { font-size: .8125rem; color: var(--lex-secondary); }
+.lex-workbench .workspace .tool-tile {
+  border-radius: var(--glass-inner-radius); background: var(--glass-well); border-color: transparent; box-shadow: none;
+}
+.lex-workbench .workspace .tool-tile:hover { background: var(--lex-selected); }
+
+@media (max-width: 360px) {
+  .workspace-account .profile > span:nth-child(2) { display: none; }
+  .workspace-account .profile { padding-inline: 4px; }
 }

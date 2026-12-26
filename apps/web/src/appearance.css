@@ -1,18 +1,20 @@
 /* Shared with the Vue designer in its sandboxed frame. */
 :root {
   color-scheme: light;
+  --lex-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --lex-ease-out: cubic-bezier(.2,.75,.25,1);
   --lex-bg: #e6ebf4;
-  --lex-surface: #fcfdff;
+  --lex-surface: #f4f8fc;
   --lex-raised: #e3e9f4;
   --lex-line: #cbd3e0;
   --lex-text: #1d2432;
   --lex-secondary: #47546b;
-  --lex-accent: #1c609c;
+  --lex-accent: #195b9c;
   --lex-selected: #dcefff;
   --lex-nav-active: #cde9fc;
   --lex-nav-on-active: #194e7a;
   --glass-rim: rgb(255 255 255 / 67%);
-  --glass-edge: rgb(255 255 255 / 54%);
+  --glass-edge: rgb(255 255 255 / 42%);
   --glass-glint: rgb(255 255 255 / 30%);
   --glass-shade: rgb(24 64 99 / 12%);
   --glass-reflection: rgb(255 255 255 / 20%);
@@ -25,8 +27,7 @@
   --glass-sheen: none;
   --glass-frost: none;
   --glass-lens: none;
-  --glass-diffuse: none;
-  --glass-radius: 24px;
+  --glass-radius: 22px;
   --glass-inner-radius: 17px;
   --glass-control-radius: 12px;
   --glass-lighting: 0 2px 5px -3px var(--glass-shade);
@@ -35,7 +36,33 @@
   --glass-wallpaper:
     radial-gradient(ellipse 91% 110% at 0% -16%, #f2faff 4%, rgb(231 246 255 / 73%) 52%, transparent 86%),
     radial-gradient(ellipse 72% 70% at 98% 0%, rgb(183 230 255 / 88%), transparent 86%),
-    linear-gradient(143deg, #dcf3ff 4%, #b3dfff 38%, #83c3ff 70%, #418ee9 100%) var(--lex-bg);
+    linear-gradient(143deg, #e5f3fc 4%, #cce7f9 38%, #a7d1f4 70%, #70abe6 100%) var(--lex-bg);
+}
+:root[data-material="white"] {
+  --lex-bg: #f5f5f7;
+  --lex-surface: #fff;
+  --lex-raised: #f1f1f4;
+  --lex-line: #dfdfe4;
+  --lex-text: #1d1d1f;
+  --lex-secondary: #595960;
+  --lex-accent: #0066cc;
+  --lex-selected: #e6f0fd;
+  --lex-nav-active: #e0e6ed;
+  --lex-nav-on-active: #104f92;
+  --glass-solid: #f8f8fa;
+  --glass-panel: var(--lex-surface);
+  --glass-sheet: var(--lex-surface);
+  --glass-well: var(--lex-raised);
+  --glass-sheen: none;
+  --glass-rim: #dedee3;
+  --glass-edge: #e2e2e7;
+  --glass-shade: rgb(28 28 32 / 10%);
+  --glass-lighting: 0 1px 3px rgb(28 28 32 / 3%);
+  --glass-bevel: inset 0 1px rgb(255 255 255 / 82%), 0 2px 7px -4px var(--glass-shade);
+  --glass-radius: 18px;
+  --glass-inner-radius: 13px;
+  --glass-control-radius: 10px;
+  --glass-wallpaper: linear-gradient(155deg, #fbfbfc, #f5f5f7 55%, #f1f2f4);
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -89,8 +116,8 @@
   --lex-nav-on-active: #fff;
   --glass-solid: #edf0f8;
   --glass-radius: 22px;
-  --glass-rim: rgb(255 255 255 / 90%);
-  --glass-edge: rgb(255 255 255 / 75%);
+  --glass-rim: rgb(255 255 255 / 72%);
+  --glass-edge: rgb(255 255 255 / 52%);
   --glass-glint: rgb(255 255 255 / 83%);
   --glass-reflection: rgb(255 255 255 / 21%);
   --glass-shade: rgb(46 58 94 / 17%);
@@ -106,28 +133,32 @@
   :root {
     --glass-pane: color-mix(in srgb, var(--lex-surface) 36%, transparent);
     --glass-well: color-mix(in srgb, var(--lex-raised) 32%, transparent);
-    --glass-panel: color-mix(in srgb, var(--lex-surface) 57%, transparent);
+    --glass-panel: color-mix(in srgb, var(--lex-surface) 76%, transparent);
     --glass-sheet: color-mix(in srgb, var(--lex-surface) 83%, transparent);
     --glass-overlay: color-mix(in srgb, var(--lex-surface) 90%, transparent);
     --glass-sheen: radial-gradient(ellipse 75% 120% at var(--shine-x, 0%) var(--shine-y, 0%), var(--glass-reflection), transparent 69%),
       linear-gradient(143deg, transparent 36%, color-mix(in srgb, var(--glass-reflection) 48%, transparent) 100%);
     --glass-frost: blur(10px);
     --glass-lens: url("#lex-glass-lens") blur(4px);
-    --glass-diffuse: blur(7px);
   }
   :root[data-material="mist"] {
     --glass-pane: rgb(223 234 241 / 42%);
-    --glass-panel: color-mix(in srgb, var(--lex-surface) 60%, transparent);
+    --glass-panel: color-mix(in srgb, var(--lex-surface) 76%, transparent);
     --glass-well: color-mix(in srgb, var(--lex-raised) 50%, transparent);
+  }
+  :root[data-material="white"] {
+    --glass-pane: rgb(247 247 249 / 86%);
+    --glass-overlay: rgb(255 255 255 / 97%);
+    --glass-frost: blur(16px) saturate(108%);
+    --glass-lens: var(--glass-frost);
   }
   :root[data-material="cockpit"] {
     --glass-pane: rgb(246 248 255 / 54%);
-    --glass-panel: rgb(248 250 255 / 64%);
+    --glass-panel: rgb(245 247 253 / 77%);
     --glass-sheet: rgb(253 254 255 / 81%);
     --glass-overlay: rgb(250 252 255 / 93%);
     --glass-well: rgb(213 222 241 / 48%);
     --glass-frost: blur(36px) saturate(112%);
-    --glass-diffuse: blur(18px);
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active), print {
@@ -141,7 +172,6 @@
     --glass-wallpaper: var(--lex-bg);
     --glass-frost: none;
     --glass-lens: none;
-    --glass-diffuse: none;
     --glass-lighting: none;
     --glass-bevel: none;
     --glass-rim: var(--lex-line);
@@ -149,6 +179,36 @@
   }
 }
 
+:root[data-material="horizon"] {
+  --lex-bg: #f3f6fa;
+  --lex-surface: #fff;
+  --lex-raised: #f3f6fb;
+  --lex-line: #dfe5ed;
+  --lex-text: #0c1d35;
+  --lex-secondary: #54667e;
+  --lex-accent: #114fd6;
+  --lex-selected: #edf3ff;
+  --lex-nav-active: #1f55cd;
+  --lex-nav-on-active: #fff;
+  --lex-navy: #0b2346;
+  --glass-solid: #fff;
+  --glass-pane: #fff;
+  --glass-panel: #fff;
+  --glass-sheet: #fff;
+  --glass-well: var(--lex-raised);
+  --glass-overlay: #fff;
+  --glass-rim: var(--lex-line);
+  --glass-edge: var(--lex-line);
+  --glass-wallpaper: var(--lex-bg);
+  --glass-sheen: none;
+  --glass-frost: none;
+  --glass-lens: none;
+  --glass-bevel: none;
+  --glass-lighting: 0 2px 5px rgb(16 40 77 / 3%);
+  --glass-radius: 12px;
+  --glass-inner-radius: 8px;
+  --glass-control-radius: 7px;
+}
 /* This sheet also runs inside the form designer and form preview frames. */
 @media screen and (forced-colors: none) {
   :root {

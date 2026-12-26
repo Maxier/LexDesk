@@ -13,11 +13,13 @@ namespace LexDesk.Services.Business;
 
 internal sealed class ReadinessService(IDatabaseMaintenance database) : IReadinessService
 {
+    public Task<OperationsHealth> OperationsAsync(CancellationToken ct) => database.OperationsAsync(ct);
     public Task<bool> IsReadyAsync(CancellationToken ct) => database.IsReadyAsync(ct);
 }
 
-internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspaceCache cache) : IWorkspaceService
+internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspaceCache cache, ISealService seals) : IWorkspaceService
 {
+    private static readonly string ProjectionVersion = typeof(WorkspaceService).Module.ModuleVersionId.ToString("N");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly Lazy<Jint.Prepared<Acornima.Ast.Script>> Bundle = new(() =>
     {
@@ -27,9 +29,12 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
             ;globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));
             function handle(store, directory, actor, operation, payload, module, recordId) {
               const s = Workspace.hydrate(JSON.parse(store), JSON.parse(directory));
+              if (operation === 'defaults') return JSON.stringify(s.rows);
               const data = JSON.parse(payload);
               return JSON.stringify(operation === 'seal' ? Workspace.sealOriginal(s,actor,data)
+                : operation === 'opinionAccess' ? Workspace.opinionAccess(s,actor)
                 : operation === 'sealLibrary' ? Workspace.sealLibraryAccess(s,actor,data)
+                : operation === 'scope' ? Workspace.ledgerScope(s,actor,module,data)
                 : operation === 'view' ? Workspace.view(s,actor,data)
                 : operation === 'query' ? Workspace.query(s,actor,module,data.filters,data.delivered,data.configAudit)
                 : Workspace.execute(s,actor,module,data,recordId));
@@ -37,14 +42,22 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
             """);
     });
 
-    internal static string Run(WorkspaceSnapshot snapshot, Guid user, string op, string payload, string module = "")
+    // An untouched firm sees these same built-in rows in the workspace before its first business write.
+    internal static readonly Lazy<JsonElement> DefaultRows = new(() => JsonSerializer.Deserialize<JsonElement>(
+        Run(new WorkspaceSnapshot("", new JsonObject { ["rows"] = new JsonArray() },
+            """{"teams":[],"members":[]}""", "[]"), Guid.Empty, "defaults", "{}")));
+
+    internal static string Run(WorkspaceSnapshot snapshot, Guid user, string op, string payload, string module = "") =>
+        Run(snapshot.Store.ToJsonString(), snapshot.Directory, user, op, payload, module);
+
+    private static string Run(string store, string directory, Guid user, string op, string payload, string module)
     {
         try
         {
             var engine = new Engine(options => options.TimeoutInterval(TimeSpan.FromSeconds(12))
                 .LimitMemory(128_000_000).LimitRecursion(128));
             engine.Execute(Bundle.Value);
-            return engine.Invoke("handle", snapshot.Store.ToJsonString(), snapshot.Directory, user.ToString(),
+            return engine.Invoke("handle", store, directory, user.ToString(),
                 op, payload, module, Guid.NewGuid().ToString()).AsString();
         }
         catch (JavaScriptException e)
@@ -55,37 +68,52 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
         }
     }
 
-    public async Task<WorkspaceView> ReadAsync(Account actor, CancellationToken ct)
+    // Cache only the projection for these exact inputs. Commands always read current
+    // rows in the transaction and never depend on a cache key or a client's snapshot.
+    private async Task<JsonElement> ProjectAsync(WorkspaceSnapshot snapshot, Account actor, string op, string payload, string module = "")
     {
-        var header = await repository.HeaderAsync(actor.FirmId, ct);
-        string Key(string revision) => $"lexdesk:oa:v3:{actor.FirmId}:{actor.Id}:{revision}:{DateTimeOffset.UtcNow:yyyyMMdd}";
-        var json = await cache.GetAsync(Key(header.Revision));
+        var store = snapshot.Store.ToJsonString();
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(store));
+        hash.AppendData(Encoding.UTF8.GetBytes(snapshot.Directory));
+        hash.AppendData(Encoding.UTF8.GetBytes(payload));
+        var key = $"lexdesk:oa:projection:{ProjectionVersion}:{actor.FirmId}:{actor.Id}:{op}:{module}:{DateTimeOffset.UtcNow:yyyyMMdd}:{Convert.ToHexString(hash.GetHashAndReset())}";
+        var json = await cache.GetAsync(key);
         if (json is null)
         {
-            var snapshot = await repository.ReadAsync(actor.FirmId, ct);
-            header = new(snapshot.Revision, snapshot.FirmName);
-            json = Run(snapshot, actor.Id, "view", snapshot.Delivered);
-            await cache.SetAsync(Key(header.Revision), json);
+            json = Run(store, snapshot.Directory, actor.Id, op, payload, module);
+            await cache.SetAsync(key, json);
         }
-        return new(header.Revision, header.FirmName, JsonSerializer.Deserialize<JsonElement>(json));
+        return JsonSerializer.Deserialize<JsonElement>(json);
+    }
+
+    public async Task<WorkspaceView> ReadAsync(Account actor, CancellationToken ct)
+    {
+        var snapshot = await repository.ReadAsync(actor.FirmId, ct, actor.Id);
+        return new(snapshot.FirmName, await ProjectAsync(snapshot, actor, "view", snapshot.Delivered));
     }
 
     public async Task<JsonElement> QueryAsync(Account actor, string module, Dictionary<string, string> filters, CancellationToken ct)
     {
-        var header = await repository.HeaderAsync(actor.FirmId, ct);
-        var suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(module + JsonSerializer.Serialize(filters))));
-        string Key(string rev) => $"lexdesk:oa:query:v3:{actor.FirmId}:{actor.Id}:{rev}:{DateTimeOffset.UtcNow:yyyyMMdd}:{suffix}";
-        var result = await cache.GetAsync(Key(header.Revision));
-        if (result is null)
+        var page=await repository.LedgerPageAsync(actor.FirmId,actor.Id,filters,
+            directory => JsonNode.Parse(Run(directory,actor.Id,"scope",JsonSerializer.Serialize(filters["page"]),module))!.AsObject(),ct);
+        if (page is not null)
         {
-            var snapshot = await repository.ReadAsync(actor.FirmId, ct);
-            var configAudit = module == "settings" && filters.GetValueOrDefault("page") == "audit"
-                ? await repository.ConfigurationAuditAsync(actor.FirmId, ct) : null;
-            var payload = JsonSerializer.Serialize(new { filters, delivered = JsonSerializer.Deserialize<string[]>(snapshot.Delivered), configAudit });
-            result = Run(snapshot, actor.Id, "query", payload, module);
-            await cache.SetAsync(Key(snapshot.Revision), result);
+            var sliceFilters=new Dictionary<string,string>(filters) {["current"]="1"};
+            var input=JsonSerializer.Serialize(new {filters=sliceFilters,delivered=Array.Empty<string>()});
+            var slice=JsonNode.Parse(Run(page.Snapshot,actor.Id,"query",input,module))!.AsObject();
+            if (slice["rows"]!.AsArray().Count==page.Count)
+            {
+                slice["current"]=page.Current;
+                slice["total"]=page.Total;
+                return JsonSerializer.SerializeToElement(slice);
+            }
         }
-        return JsonSerializer.Deserialize<JsonElement>(result);
+        var snapshot = await repository.ReadAsync(actor.FirmId, ct, actor.Id);
+        var configAudit = module == "settings" && filters.GetValueOrDefault("page") == "audit"
+            ? await repository.ConfigurationAuditAsync(actor.FirmId, ct) : null;
+        var payload = JsonSerializer.Serialize(new { filters, delivered = JsonSerializer.Deserialize<string[]>(snapshot.Delivered), configAudit });
+        return await ProjectAsync(snapshot, actor, "query", payload, module);
     }
 
     public async Task<StoredFile> ExportAsync(Account actor, string module, Dictionary<string,string> filters, CancellationToken ct)
@@ -137,17 +165,50 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
         return await repository.ProgressAsync(actor.FirmId, instance, visibleRecords, ct);
     }
 
-    public async Task ExecuteAsync(Account actor, string module, CommandRequest request, CancellationToken ct)
+    public Task<CommandProgress> CommandAsync(Account actor, Guid id, CancellationToken ct) =>
+        repository.CommandAsync(actor.FirmId, actor.Id, id, ct);
+
+    public async Task<CommandProgress?> ExecuteAsync(Account actor, string module, CommandRequest request, CancellationToken ct)
     {
-        if (request.Command is null || request.RequestId == Guid.Empty || string.IsNullOrEmpty(request.Revision))
-            throw new ApplicationFault(FaultKind.InvalidInput, "缺少操作或数据版本");
+        if (request.Command is null || request.RequestId == Guid.Empty)
+            throw new ApplicationFault(FaultKind.InvalidInput, "缺少操作或请求编号");
         if (request.Command.Type == "import")
             throw new ApplicationFault(FaultKind.InvalidInput, "请上传 Excel 并通过预览批次提交");
         var payload = JsonSerializer.Serialize(request.Command, Json);
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(module + "\n" + payload)));
-        var mutation = new Mutation(request.RequestId, actor.Id, fingerprint, module, request.Command.Action ?? request.Command.Type, request.Revision);
-        await repository.ExecuteAsync(actor.FirmId, mutation, snapshot =>
+        var mutation = new Mutation(request.RequestId, actor.Id, fingerprint, module, request.Command.Action ?? request.Command.Type, Command:request.Command);
+        if (request.Command is {Type:"action",Action:"通过",Id:not null} &&
+            await repository.OpinionApprovalToIssueAsync(actor.FirmId,actor.Id,request.RequestId,request.Command.Id,ct) is { } pending)
+        {
+            var state = await repository.ReadAsync(actor.FirmId,ct);
+            if (state.Store["rows"]!.AsArray().Any(r=>r!["id"]!.ToString()==request.Command.Id &&
+                r["kind"]!.ToString()=="tasks" && r["status"]!.ToString()=="审批中" &&
+                (pending.EngineTask is null || r["data"]?["engineTaskId"]?.ToString()==pending.EngineTask)))
+            {
+                // Check the actual decision before rendering. The transaction repeats it after conversion.
+                var result = JsonNode.Parse(Run(state,actor.Id,"execute",payload,module))!;
+                var opinion = result["rows"]!.AsArray().Single(r=>r!["id"]!.ToString()==pending.SourceId && r["kind"]!.ToString()=="opinions")!;
+                if (pending.EngineTask is not null || opinion["status"]!.ToString()=="已签发")
+                {
+                    var output = await seals.RenderOpinionAsync(actor,pending.SourceId,
+                        opinion["data"]!["materials"]!.ToString(),opinion["data"]!["placement"]!.ToString(),ct);
+                    mutation = mutation with { Opinion = output with { EngineTask = pending.EngineTask } };
+                }
+            }
+        }
+        var queued = await repository.ExecuteAsync(actor.FirmId, mutation, snapshot =>
             JsonNode.Parse(Run(snapshot, actor.Id, "execute", payload, module))!.AsObject(), ct);
+        if (!queued) return null;
+        // Each check borrows a connection only for the query, never during the delay.
+        for (int i=0; ; i++)
+        {
+            var progress=await CommandAsync(actor, request.RequestId, ct);
+            if (progress.Status=="failed")
+                throw new ApplicationFault(FaultKind.Conflict, progress.Message!);
+            if (progress.Status=="completed") return null;
+            if (progress.Status=="suspended" || i>=10) return progress;
+            await Task.Delay(150,ct);
+        }
     }
 
     public async Task<string> UploadAsync(Account actor, string name, string mediaType, Stream contents, long length, CancellationToken ct)
@@ -164,7 +225,7 @@ internal sealed class WorkspaceService(IWorkspaceRepository repository, IWorkspa
     public async Task<AttachmentFile> DownloadAsync(Account actor, Guid id, CancellationToken ct)
     {
         var view = await ReadAsync(actor, ct);
-        var attachmentFields = new[] { "materials", "formMaterials", "stampedFile" };
+        var attachmentFields = new[] { "materials", "formMaterials", "stampedFile", "invoiceQr" };
         var linked = view.Store.GetProperty("rows").EnumerateArray().Any(row =>
             attachmentFields.Any(field => row.GetProperty("data").TryGetProperty(field, out var materials) &&
             (materials.GetString() ?? "").Split('、').Any(v => v.EndsWith("~" + id, StringComparison.OrdinalIgnoreCase))));

@@ -18,7 +18,7 @@ export type NodeData = {
   approvalMode?: keyof typeof approvalLabel | null
   excludeApplicant?: boolean
   routeRejection?: boolean
-  field?: 'amount' | 'caseType' | null
+  field?: 'amount' | 'caseType' | 'letterStage' | 'letterDeposit' | null
   operator?: string | null
   value?: string | null
 }
@@ -48,6 +48,8 @@ export const operators = {
     { value: 'eq', label: '等于' }, { value: 'ne', label: '不等于' },
   ],
   caseType: [{ value: 'eq', label: '等于' }, { value: 'ne', label: '不等于' }],
+  letterStage: [{ value: 'eq', label: '等于' }, { value: 'ne', label: '不等于' }],
+  letterDeposit: [{ value: 'eq', label: '等于' }, { value: 'ne', label: '不等于' }],
 }
 
 const kindIcons = {start:PlayCircleOutlined, approval:UserOutlined, condition:ApartmentOutlined, end:CheckCircleOutlined}
@@ -57,7 +59,7 @@ function StepNode({ id, data, selected }: NodeProps<DiagramNode>) {
   const update = useUpdateNodeInternals()
   useEffect(() => { update(id) }, [id, data.routeRejection, update])
   const exits = outgoing(data)
-  const field = data.field === 'caseType' ? 'caseType' : 'amount'
+  const field = data.field ?? 'amount'
   const Icon = kindIcons[data.kind]
   const roles = useContext(FlowRoles)
   const assignees = candidateRoles(data).map(id => roles.find(role => role.id === id)?.name || '不可用的角色')
@@ -71,8 +73,8 @@ function StepNode({ id, data, selected }: NodeProps<DiagramNode>) {
         {assignees.join('、') || '待配置候选角色'}
       </span>}
       {data.kind === 'condition' && <span className="node-detail">
-        <span>{field === 'caseType' ? '单据类型' : '金额'} </span>
-        {operators[field].find(op => op.value === (data.operator ?? (field === 'caseType' ? 'eq' : 'gte')))?.label} {data.value || '…'}
+        <span>{({amount:'金额（元）',caseType:'单据类型',letterStage:'开函阶段',letterDeposit:'首函押金'}[field])} </span>
+        {operators[field].find(op => op.value === (data.operator ?? (field !== 'amount' ? 'eq' : 'gte')))?.label} {data.value || '…'}
       </span>}
     </div>
     {exits.map((branch, index) => <Handle key={branch} type="source" id={branch || undefined}

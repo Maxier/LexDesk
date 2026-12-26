@@ -1,0 +1,9 @@
+{
+  "pages": [
+    { "path": "pages/index/index", "style": { "navigationStyle": "custom", "enablePullDownRefresh": true } }
+  ],
+  "globalStyle": {
+    "navigationBarTitleText": "LesDesk",
+    "backgroundColor": "#f4f6f9"
+  }
+}

@@ -67,11 +67,29 @@ public final class IntakeService {
         try { return (ObjectNode)JSON.readTree(value.toString()); }
         catch (Exception e) { throw new IllegalArgumentException("无法读取审批数据",e); }
     }
+    private long nextHeartbeat;
+    private void heartbeat() {
+        long now = System.currentTimeMillis();
+        if (now < nextHeartbeat) return;
+        db.update("""
+            insert into wf_worker_health(worker,heartbeat) values ('intake-flow',clock_timestamp())
+            on conflict(worker) do update set heartbeat=excluded.heartbeat
+            """);
+        nextHeartbeat = now + 10000;
+    }
     private void lock(Object firm) {
-        db.queryForList("select pg_advisory_xact_lock(hashtextextended(cast(? as text),0))", firm);
+        db.queryForList("select pg_advisory_xact_lock_shared(hashtextextended(cast(? as text),0))", firm);
     }
     private boolean poll() {
-        var jobs = db.queryForList("select id,firm_id from wf_intake_command where finished_at is null order by created_at limit 1");
+        heartbeat();
+        var jobs = db.queryForList("""
+            select id,firm_id,task_id,source_id from wf_intake_command j
+            where finished_at is null and suspended_at is null and (retry_at is null or retry_at<=now())
+              and not exists (select from wf_intake_command earlier where earlier.firm_id=j.firm_id
+                and earlier.task_id=j.task_id and earlier.finished_at is null
+                and (earlier.created_at,earlier.id)<(j.created_at,j.id))
+            order by created_at,id limit 1
+            """);
         if (jobs.isEmpty()) {
             var releases = db.queryForList("select id,firm_id from wf_release where definition_id is null order by id limit 1");
             if (releases.isEmpty()) return false;
@@ -79,32 +97,58 @@ public final class IntakeService {
             tx.executeWithoutResult(s -> { lock(r.get("firm_id")); deploy(((Number)r.get("id")).longValue()); });
             return true;
         }
-        var id = jobs.get(0).get("id");
-        var firm = jobs.get(0).get("firm_id");
+        var next = jobs.get(0);
+        var id = next.get("id");
         try {
-            tx.executeWithoutResult(s -> {
-                lock(firm);
-                var rows = db.queryForList("select * from wf_intake_command where id=? and finished_at is null for update",id);
-                if (!rows.isEmpty()) run(rows.get(0));
-            });
-        } catch (BusinessError e) {
-            tx.executeWithoutResult(s -> {
-                lock(firm);
-                var rows = db.queryForList("select * from wf_intake_command where id=? and finished_at is null for update",id);
-                if (rows.isEmpty()) return;
-                var job = rows.get(0);
-                var t = read(firm, job.get("task_id")); var c = read(firm, job.get("source_id"));
-                t.put("status",job.get("previous_task_status").toString()); c.put("status",job.get("previous_case_status").toString());
-                data(t).put("engineError",e.getMessage()); data(c).put("engineError",e.getMessage());
-                save(firm,t); save(firm,c);
-                finish(id,firm,e.getMessage());
-            });
+            try {
+                processCommand(next, null);
+            } catch (BusinessError rejection) {
+                // Restoring a rejected request is another transaction. It can fail too.
+                processCommand(next, rejection);
+            }
+        } catch (RuntimeException failure) {
+            // The transaction rolled back. Retrying this command must not stall unrelated tasks.
+            var exhausted = db.queryForList("""
+                update wf_intake_command set attempts=attempts+1,last_failure=?,
+                    retry_at=clock_timestamp()+make_interval(secs=>least(300,2 << least(attempts,7))),
+                    suspended_at=case when attempts>=4 then clock_timestamp() end
+                where id=? and finished_at is null and suspended_at is null and (retry_at is null or retry_at<=now())
+                returning attempts,suspended_at
+                """,failure.getClass().getSimpleName(),id);
+            System.err.println("审批处理异常 "+id+" "+failure.getClass().getSimpleName()+" "+exhausted);
         }
         return true;
     }
-    private void finish(Object id,Object firm,String error) {
+    private void processCommand(Map<String,Object> next, BusinessError rejection) {
+        var firm = next.get("firm_id");
+        var id = next.get("id");
+        tx.executeWithoutResult(s -> {
+            lock(firm);
+            db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",firm+":record:"+next.get("source_id"));
+            var rows = db.queryForList("""
+                select * from wf_intake_command where id=? and finished_at is null
+                and suspended_at is null and (retry_at is null or retry_at<=now()) for update
+                """,id);
+            if (rows.isEmpty()) return;
+            var job = rows.get(0);
+            if (rejection == null) {
+                run(job);
+                return;
+            }
+            var t = read(firm, job.get("task_id"));
+            var c = read(firm, job.get("source_id"));
+            t.put("status",job.get("previous_task_status").toString());
+            c.put("status",job.get("previous_case_status").toString());
+            data(t).put("engineError",rejection.getMessage());
+            data(c).put("engineError",rejection.getMessage());
+            save(firm,t);
+            save(firm,c);
+            finish(id,rejection.getMessage());
+        });
+    }
+    private void finish(Object id,String error) {
+        if (error == null) db.update("update wf_worker_health set last_success=clock_timestamp() where worker='intake-flow'");
         db.update("update wf_intake_command set finished_at=clock_timestamp(),error=? where id=?",error,id);
-        db.update("update oa_workspace set revision=revision+1 where firm_id=?",firm);
     }
     private ObjectNode read(Object firm,Object id) {
         return json(db.queryForObject("select body::text from oa_workspace_record where firm_id=? and id=?",String.class,firm,id));
@@ -156,12 +200,26 @@ public final class IntakeService {
         save(firm,event);
         db.update("insert into oa_outbox(id,firm_id,notifications) values(?,?,array[?]::text[])",UUID.randomUUID(),firm,id);
     }
+    private String currentPrefix(Object firm, String type) {
+        var prefixes=db.queryForList("""
+            select body->'data'->>'value' from oa_workspace_record where firm_id=? and body->>'kind'='rules'
+            and body->'data'->>'type'=? and body->>'status' in ('已生效','历史版本')
+            and coalesce(body->'data'->>'applies','') in ('','全所') and body->'data'->>'effective'<=?
+            order by (body->'data'->>'version')::integer desc limit 1
+            """,String.class,firm,type,LocalDate.now(ZONE).toString());
+        require(!prefixes.isEmpty() && !prefixes.get(0).isBlank(),"请先发布"+type+"规则");
+        return prefixes.get(0).trim();
+    }
     private void finishArchive(Object firm,ObjectNode request,ObjectNode task,String actor,String person) {
         String caseId = request.path("caseId").asText();
         var matter = read(firm,caseId);
         require(matter.path("status").asText().equals("待归档"),"案件当前不可归档");
-        var serial = db.queryForObject("update oa_workspace set serial=serial+1 where firm_id=? returning serial",Integer.class,firm);
-        String number = "明档-" + serial;
+        db.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",firm+":series:archive");
+        String prefix=data(task).path("archivePrefix").asText("").trim();
+        if (prefix.isBlank()) prefix=currentPrefix(firm,"档号");
+        int year=LocalDate.now(ZONE).getYear();
+        var serial=db.queryForObject("select oa_next_number(?,'archive',?,?)",Long.class,firm,year,prefix);
+        String number=prefix+"-"+year+"-"+String.format(Locale.ROOT,"%04d",serial);
         var frozen = JSON.createArrayNode();
         var categories = new HashSet<String>();
         for (var body : db.queryForList("""
@@ -179,13 +237,14 @@ public final class IntakeService {
         for (String required : data(request).path("requiredMaterials").asText().split("、"))
             require(required.isBlank() || categories.contains(required),"归档材料已变更，缺少：" + required);
         data(request).put("archiveNo",number); data(request).put("frozen",frozen.toString());
+        data(request).put("archivedDay",LocalDate.now(ZONE).toString());
         matter.put("status","已归档");
         var h = matter.withArray("history").addObject();
         h.put("at",LocalDateTime.now(ZONE).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         h.put("actor",actor); h.put("by",person); h.put("action","归档验收"); h.put("note",number);
         save(firm,matter);
         var recipients=data(task).path("refundNotice").asText();
-        if (!recipients.isBlank()) notify(firm,matter,actor,"WF-" + UUID.randomUUID(),"已归档，可申请退押",recipients);
+        if (!recipients.isBlank()) notify(firm,matter,actor,"WF-" + UUID.randomUUID(),"案件已归档，请由财务在押金登记表核对待退余额",recipients);
     }
     private void run(Map<String,Object> job) {
         var firm = job.get("firm_id"); String action = job.get("action").toString();
@@ -211,7 +270,7 @@ public final class IntakeService {
                 outcome = JSON.convertValue(json(prior.get(0)),Outcome.class);
             }
             try {
-                project(job,t,c,release,graph,outcome);
+                project(job,t,c,release,graph,outcome,!prior.isEmpty());
             } catch (BusinessError e) {
                 if (prior.isEmpty()) throw e;
                 // A committed engine outcome must remain pending until its OA projection succeeds.
@@ -306,6 +365,17 @@ public final class IntakeService {
         var pendingSeats = new ArrayList<String>();
         String nodeId = null;
         String state = current == null ? terminal : "审批中";
+        boolean checkingMoney = action.equals("通过") && !d.path("pendingVerification").asText().isBlank();
+        if (checkingMoney) require(current != null && !current.getId().equals(previousTask),
+            "财务核验后须进入独立审批节点，请检查流程配置");
+        if ("已通过".equals(state)) {
+            if ("解除合同".equals(business)) {
+                String accountant = data(c).path("financeCheckedBy").asText();
+                require(!accountant.isBlank() && !accountant.equals(actorId),"财务核对后须由另一人终审");
+            }
+            if ("开函".equals(business) && "待核押".equals(data(c).path("letterDeposit").asText()))
+                require(!data(c).path("depositCheckedBy").asText().isBlank(),"首函押金尚未核验");
+        }
         String display = state;
         if (current != null) {
             var n = node(graph,current); nodeId = n.path("id").asText(); display = current.getName();
@@ -325,7 +395,74 @@ public final class IntakeService {
         }
         return new Outcome(instance,previousTask,stepName,current == null ? null : current.getId(),nodeId,state,display,pending,pendingSeats);
     }
-    private void project(Map<String,Object> job,ObjectNode t,ObjectNode c,long release,ObjectNode graph,Outcome out) {
+    private void issueOpinion(Map<String,Object> job,ObjectNode c,boolean replay) {
+        var attachment = job.get("opinion_attachment_id");
+        require(attachment != null,"未生成与本次审核一致的盖章件，请重试");
+        var opinion = data(c);
+        var placement = json(opinion.path("placement").asText());
+        String source = opinion.path("materials").asText();
+        require(source.equals(placement.path("source").asText()),"意见书原件或位置已变更，请重新提交");
+        var output = db.queryForList("""
+            select filename,seal_name,seal_id,seal_revision from oa_attachment
+            where id=? and firm_id=? and owner_id=? and stamp_record=? and stamp_source::text=?
+                and seal_id::text=? and seal_revision=?
+            """,attachment,job.get("firm_id"),job.get("actor_id"),c.path("id").asText(),
+            source.substring(source.lastIndexOf('~')+1),placement.path("sealId").asText(),placement.path("revision").asInt());
+        require(!output.isEmpty(),"未生成与本次审核一致的盖章件，请重试");
+        var file = output.get(0);
+        if (!replay) {
+            var seal = db.queryForList("""
+                select 1 from oa_seal where firm_id=? and id=? and revision=?
+                    and enabled and opinion_default and deleted_at is null for share
+                """,job.get("firm_id"),file.get("seal_id"),file.get("seal_revision"));
+            require(!seal.isEmpty(),"意见书用章已变更或停用，请退补后重新确认位置");
+        }
+        String sealName = file.get("seal_name").toString();
+        int year = LocalDate.now(ZONE).getYear();
+        Long number = db.queryForObject("""
+            insert into oa_opinion_series(firm_id,issue_year,last_number) values(?,?,1)
+            on conflict(firm_id,issue_year) do update set last_number=oa_opinion_series.last_number+1
+            returning last_number
+            """,Long.class,job.get("firm_id"),year);
+        opinion.put("issuedNo","审意〔"+year+"〕"+String.format(java.util.Locale.ROOT,"%04d",number)+"号");
+        opinion.put("stampedFile",file.get("filename") + "~" + attachment);
+        opinion.put("issuedDay",LocalDate.now(ZONE).toString());
+        opinion.put("reviewedBy",job.get("actor_id").toString());
+        opinion.put("opinionSealName",sealName);
+        opinion.put("usedSealName",sealName);
+    }
+
+    private void finishClosing(Object firm,ObjectNode request,String actor,String person,String jobId) {
+        String caseId = request.path("caseId").asText();
+        db.queryForList("select id from oa_case where firm_id=? and id=? for update",firm,caseId);
+        var matter = read(firm,caseId);
+        require("办理中".equals(matter.path("status").asText()),"本案已办结，无法再次解除");
+        matter.put("status","待归档");
+        var h = matter.withArray("history").addObject();
+        h.put("at",LocalDateTime.now(ZONE).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+        h.put("actor",actor); h.put("by",person); h.put("action","解除委托"); h.put("note",data(request).path("result").asText());
+        save(firm,matter);
+        String owner = request.path("owner").asText();
+        var existing = db.queryForList("""
+            select body::text from oa_workspace_record where firm_id=? and body->>'kind'='archives'
+            and body->>'caseId'=? and body->>'owner'=? and body->>'status'='草稿' limit 1
+            """,String.class,firm,caseId,owner);
+        ObjectNode draft;
+        if (existing.isEmpty()) {
+            draft = JSON.createObjectNode();
+            draft.put("id","AR-"+jobId); draft.put("kind","archives"); draft.put("caseId",caseId);
+            draft.put("owner",owner); draft.put("team",matter.path("team").asText());
+            draft.put("status","草稿"); draft.put("date",LocalDate.now(ZONE).toString());
+            draft.put("title",matter.path("title").asText()+" · 归档申请");
+            draft.putArray("history");
+            draft.putObject("data").put("handover",owner).put("checklist",data(request).path("closingChecklist").asText());
+        } else draft = json(existing.get(0));
+        data(draft).put("closingId",request.path("id").asText());
+        data(request).put("archiveId",draft.path("id").asText());
+        save(firm,draft);
+    }
+
+    private void project(Map<String,Object> job,ObjectNode t,ObjectNode c,long release,ObjectNode graph,Outcome out,boolean replay) {
         var firm = job.get("firm_id"); var actor = job.get("actor_id");
         String actorId = actor.toString(), action = job.get("action").toString(), note = job.get("note").toString();
         String instance = out.instance(), currentTask = out.currentTask(), state = out.state(), display = out.display();
@@ -361,6 +498,7 @@ public final class IntakeService {
         data(c).put("approvalNode",display); data(c).put("candidateIds",String.join("、",pending));
         d.put("version",version); d.put("instanceId",instance); d.put("node",display);
         d.put("engineTaskId",currentTask == null ? "" : currentTask); d.put("candidateIds",String.join("、",pending));
+        d.remove("engineReroute");
         d.put("engineError",""); data(c).put("engineError","");
         db.update("""
             update wf_intake_instance set current_task=?,node_id=?,state=?,candidate_ids=string_to_array(?,',')::uuid[],
@@ -371,19 +509,45 @@ public final class IntakeService {
             values(?,?,?,?,?,?,?,?)
             """,job.get("id"),instance,stepName,previousTask,actor,person,action,note);
         if ("已通过".equals(state) && kind.equals("intake")) {
-            var serial = db.queryForObject("update oa_workspace set serial=serial+1 where firm_id=? returning serial",Integer.class,firm);
             var today = LocalDate.now(ZONE);
-            data(c).put("caseNo","（" + today.getYear() + "）" + d.path("casePrefix").asText("明律") + "字第" + serial + "号");
+            String number=data(c).path("intakeNo").asText("");
+            if (number.isBlank()) {
+                String prefix=d.path("casePrefix").asText("").trim();
+                if (prefix.isBlank()) prefix=currentPrefix(firm,"案号");
+                var serial=db.queryForObject("select oa_next_number(?,'case',?,?)",Long.class,firm,today.getYear(),prefix);
+                number="（" + today.getYear() + "）" + prefix + "字第" + String.format(Locale.ROOT,"%04d",serial) + "号";
+            }
+            data(c).put("caseNo",number);
             data(c).put("approved",today.toString());
         }
         if (!job.get("disposition").toString().isBlank())
             data(c).put("conflictDecision",job.get("disposition") + " · " + note);
+        if ("通过".equals(action) && !d.path("pendingVerification").asText().isBlank()) {
+            var verification = json(d.path("pendingVerification").asText());
+            require(actorId.equals(verification.path(kind.equals("closing") ? "financeCheckedBy" : "depositCheckedBy").asText()),
+                "财务核验人与当前操作人不一致");
+            data(c).setAll(verification);
+        }
+        d.remove("pendingVerification");
         String result = switch (kind) {
+            case "closing" -> "已办结";
             case "intake" -> "办理中"; case "letters","seals" -> "待签发"; case "invoices" -> "待开票";
             case "deposits","expenses" -> "待付款"; case "archives" -> "已归档"; case "loans" -> "借阅中";
-            case "office","applications" -> "已通过"; default -> throw new BusinessError("不支持该审批业务");
+            case "office","applications" -> "已通过"; case "opinions" -> "已签发";
+            default -> throw new BusinessError("不支持该审批业务");
         };
-        if ("已通过".equals(state) && kind.equals("archives")) finishArchive(firm,c,t,actorId,person);
+        if ("已通过".equals(state) && kind.equals("closing")) finishClosing(firm,c,actorId,person,job.get("id").toString());
+        if ("已通过".equals(state) && kind.equals("opinions")) issueOpinion(job,c,replay);
+        if ("已通过".equals(state) && kind.equals("letters"))
+            OfficeLetter.generate(db,firm,c,data(c),json(d.path("snapshot").asText()),LocalDate.now(ZONE));
+        if ("已通过".equals(state) && kind.equals("archives")) {
+            if ("1".equals(data(c).path("archiveSettlement").asText())) {
+                boolean received=!data(c).path("paperReceivedBy").asText().isBlank();
+                result=received ? "待档案核验" : "待行政交接";
+                String recipients=data(t).path(received ? "archiveClerks" : "archiveAdmins").asText();
+                if (!recipients.isBlank()) notify(firm,c,actorId,"WF-"+UUID.randomUUID(),result+" · "+c.path("title").asText(),recipients);
+            } else finishArchive(firm,c,t,actorId,person);
+        }
         t.put("status",state); c.put("status","已通过".equals(state) ? result : state);
         for (var row : List.of(t,c)) {
             var h = row.withArray("history").addObject();
@@ -395,6 +559,6 @@ public final class IntakeService {
         var recipients = currentTask == null ? List.of(t.path("owner").asText()) : pending;
         if (!recipients.isEmpty()) notify(firm,t,actorId,"WF-" + job.get("id"),
             (currentTask == null ? state : "待办 · " + display) + " · " + c.path("title").asText(),String.join("、",recipients));
-        finish(job.get("id"),firm,null);
+        finish(job.get("id"),null);
     }
 }

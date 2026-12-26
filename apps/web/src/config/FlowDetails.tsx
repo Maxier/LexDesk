@@ -79,9 +79,9 @@ export default function FlowDetails({ business, editions, roles, teamNames, clos
               <strong>{node.label}</strong><Tag>{kindLabel[node.kind]}</Tag></Space>},
             {title:'审批规则',key:'rule',render:(_, node) => {
               if (node.kind === 'condition') {
-                const field = node.field === 'caseType' ? 'caseType' : 'amount'
+                const field = node.field ?? 'amount'
                 const operator = operators[field].find(op => op.value === (node.operator ?? (field === 'amount' ? 'gte' : 'eq')))
-                return [field === 'amount' ? '金额（元）' : '单据类型',operator?.label,node.value].join(' ')
+                return [{amount:'金额（元）',caseType:'单据类型',letterStage:'开函阶段',letterDeposit:'首函押金'}[field],operator?.label,node.value].join(' ')
               }
               if (node.kind !== 'approval') return '—'
               return <Space direction="vertical" size={2}>

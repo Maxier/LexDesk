@@ -9,6 +9,48 @@ test('configuration is private', async () => {
 })
 
 import { login } from './session.mjs'
+import { fillWorkbook } from './ledger-workbook.mjs'
+
+test('self-service details and appearance are scoped to the signed-in account', {
+  skip: !process.env.LEXDESK_CONFIG_TEST_B || !process.env.LEXDESK_CONFIG_TEST_A,
+}, async (t) => {
+  const phone = await login('lawyer.b', process.env.LEXDESK_CONFIG_TEST_B)
+  const desktop = await login('lawyer.b', process.env.LEXDESK_CONFIG_TEST_B)
+  const admin = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
+  const me = await (await phone.get('/api/auth/me')).json()
+  const other = await (await admin.get('/api/auth/me')).json()
+  const details = { displayName: me.displayName, phone:'010-55550000', revision:me.revision }
+  assert.equal((await phone.write('/api/auth/me','POST',details)).status,204)
+  assert.equal((await phone.write('/api/auth/me','POST',details)).status,409)
+  assert.equal((await phone.write('/api/auth/appearance','POST',{accountId:other.id,mode:'dark'})).status,409)
+  assert.equal((await phone.write('/api/auth/appearance','POST',{accountId:me.id,mode:'dark'})).status,204)
+  assert.equal((await desktop.write('/api/auth/appearance','POST',{accountId:me.id,mode:'mist',initial:true})).status,204)
+  const updated = await (await desktop.get('/api/auth/me')).json()
+  assert.equal(updated.phone,details.phone)
+  assert.equal(updated.appearance,'dark')
+  assert.equal((await desktop.write('/api/auth/appearance','POST',{accountId:me.id,mode:'horizon'})).status,204)
+  assert.equal((await (await phone.get('/api/auth/me')).json()).appearance,'horizon')
+  assert.equal((await (await admin.get('/api/auth/me')).json()).appearance,other.appearance)
+  assert.equal((await phone.write('/api/auth/me','POST',{...details,phone:me.phone,revision:updated.revision})).status,204)
+  await t.test('changing a password checks the current password and revokes both devices', async () => {
+    const currentPassword = process.env.LEXDESK_CONFIG_TEST_B
+    const newPassword = randomUUID()
+    const path = '/api/auth/password'
+    const change = {currentPassword, newPassword}
+    assert.equal((await phone.get(path,'POST',change)).status,400)
+    assert.equal((await phone.write(path,'POST',{...change,currentPassword:'incorrect'})).status,400)
+    assert.equal((await desktop.get('/api/auth/me')).status,200)
+    assert.equal((await phone.write(path,'POST',change)).status,204)
+    const fresh = await login('lawyer.b',newPassword)
+    try {
+      assert.equal((await phone.get('/api/auth/me')).status,401)
+      assert.equal((await desktop.get('/api/auth/me')).status,401)
+      await login('lawyer.b',currentPassword,401)
+    } finally {
+      assert.equal((await fresh.write(path,'POST',{currentPassword:newPassword,newPassword:currentPassword})).status,204)
+    }
+  })
+})
 
 // Uses a freshly migrated, separately seeded test database; creates version history.
 test('role changes apply to an existing session and only validated drafts publish', {
@@ -117,6 +159,7 @@ test('system settings manage personnel and roles without removing the last admin
   assert.ok(staff.departments.length >= 2)
   assert.equal((await admin.write(people + '/' + account.id + '?revision=' + account.revision, 'DELETE')).status, 409)
   assert.equal((await admin.write(people + '/' + account.id, 'PUT', { ...account, enabled: false })).status, 409)
+  assert.equal((await admin.write(people + '/' + account.id, 'PUT', { ...account, accountRoleIds: [] })).status, 409)
 
   const id = randomUUID()
   const username = 'qa.' + id.slice(0,8)
@@ -129,27 +172,39 @@ test('system settings manage personnel and roles without removing the last admin
     enabled: true,
     revision: 0,
     departmentIds: [staff.departments[0].id],
+    roleIds: ['lawyer','assistant'], accountRoleIds: [staff.accountRoles.find(role => role.name === '受案审查员').id],
     password: initialPassword,
   }
   assert.equal((await admin.write(path, 'PUT', { ...profile, departmentIds: [randomUUID()] })).status, 400)
   assert.equal((await admin.write(path, 'PUT', { ...profile, password: '' })).status, 400)
+  assert.equal((await admin.write(path, 'PUT', { ...profile, roleIds: ['missing-role'] })).status, 400)
+  assert.equal((await admin.get(path)).status, 404)
   assert.equal((await admin.write(path, 'PUT', profile)).status, 200)
   assert.equal((await admin.write(people + '/' + randomUUID(), 'PUT', profile)).status, 409)
   const created = await (await admin.get(path)).json()
-  assert.deepEqual(created, { id, username, displayName: '测试人员', enabled: true, revision: 1, departmentIds: profile.departmentIds })
+  assert.deepEqual(created, { id, username, displayName: '测试人员', enabled: true, revision: 1,
+    departmentIds: profile.departmentIds, roleIds: ['assistant','lawyer'], accountRoleIds: profile.accountRoleIds, excludedRoleIds: [] })
+  assert.ok(staff.roles.some(role => role.id === 'lawyer' && role.enabled))
+  assert.ok(staff.accountRoles.some(role => account.accountRoleIds.includes(role.id) && role.businessRoles.includes('system')))
 
   const user = await login(username, initialPassword)
   const userProfile = await (await user.get('/api/auth/me')).json()
   assert.deepEqual(userProfile.teams, [staff.departments[0].name])
   assert.equal((await admin.write(path, 'PUT', profile)).status, 409)
   assert.equal((await admin.write(path, 'PUT', {
-    ...created, displayName: '编辑后姓名', phone: '010-55550102', departmentIds: [staff.departments[1].id], password: newPassword,
+    ...created, roleIds: ['reviewer'], originalRoleIds: created.roleIds, accountRoleIds: [], displayName: '编辑后姓名',
+    phone: '010-55550102', departmentIds: [staff.departments[1].id], password: newPassword,
   })).status, 200)
   assert.equal((await user.get('/api/auth/me')).status, 401)
   await login(username, initialPassword, 401)
   const activeUser = await login(username, newPassword)
   assert.deepEqual((await (await activeUser.get('/api/auth/me')).json()).teams, [staff.departments[1].name])
   const updated = await (await admin.get(path)).json()
+  assert.deepEqual(updated.roleIds, ['reviewer'])
+  assert.deepEqual(updated.accountRoleIds, [])
+  const workspace = await (await activeUser.get('/api/oa/workspace')).json()
+  assert.equal(workspace.store.rows.find(person => person.id === id).data.roles, 'reviewer')
+  assert.equal((await admin.write(path,'PUT',{ ...updated,roleIds: [],originalRoleIds: created.roleIds })).status,409)
   assert.equal(updated.phone, '010-55550102')
   const audit = await admin.get('/api/oa/settings/pages/audit/list?word=' + encodeURIComponent('010-55550102'))
   assert.equal(audit.status,200)
@@ -185,4 +240,93 @@ test('system settings manage personnel and roles without removing the last admin
   assert.equal((await activeUser.get('/api/auth/me')).status, 401)
   assert.ok(!(await (await admin.get(people)).json()).people.some(person => person.id === id))
   assert.ok(!(await (await admin.get(roles)).json()).members.some(person => person.id === id))
+})
+
+test('personnel and role member edits agree when a business role also comes from an approval role', {
+  skip: !process.env.LEXDESK_CONFIG_TEST_A,
+}, async () => {
+  const admin = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
+  const catalog = await (await admin.get('/api/config/people')).json()
+  const approval = catalog.accountRoles.find(r => r.businessRoles.includes('reviewer'))
+  const manager = catalog.people.find(person => person.username === 'admin')
+  assert.equal((await admin.write('/api/config/people/' + manager.id, 'PUT', {
+    ...manager, roleIds: [], excludedRoleIds: ['director','system'],
+  })).status, 409)
+  const id = randomUUID()
+  const path = '/api/config/people/' + id
+  const detail = async () => (await admin.get(path)).json()
+  const workspace = async () => (await admin.get('/api/oa/workspace')).json()
+  const has = (value, key) => (value || '').split('、').includes(key)
+  async function verify(selected) {
+    const { store } = await workspace()
+    assert.equal(has(store.rows.find(r => r.id === 'reviewer').data.members, id), selected)
+    assert.equal(has(store.rows.find(r => r.id === id).data.roles, 'reviewer'), selected)
+    const person = await detail()
+    assert.deepEqual(person.accountRoleIds, [approval.id])
+    assert.equal(person.excludedRoleIds.includes('reviewer'), !selected)
+  }
+  async function selectMember(selected) {
+    const { store } = await workspace()
+    const role = store.rows.find(r => r.id === 'reviewer')
+    const members = (role.data.members || '').split('、').filter(value => value && value !== id)
+    if (selected) members.push(id)
+    const response = await admin.write('/api/oa/settings/commands', 'POST', {
+      requestId: randomUUID(), command: { type: 'save', kind: 'roles', id: role.id,
+        original: {members:role.data.members || ''}, values: {members:members.join('、')} },
+    })
+    assert.equal(response.status, 204, await response.text())
+  }
+  const create = await admin.write(path, 'PUT', { username: 'qa.' + id, displayName: '双向分配测试', enabled: true,
+    revision: 0, password: randomUUID(), roleIds: ['assistant'], accountRoleIds: [approval.id] })
+  assert.equal(create.status, 200)
+  await verify(true)
+  const original = await detail()
+  assert.equal((await admin.write(path, 'PUT', { ...original, excludedRoleIds: ['reviewer'] })).status, 200)
+  await verify(false)
+  const stale = await detail()
+  await selectMember(true)
+  await verify(true)
+  assert.equal((await admin.write(path, 'PUT', { ...stale, originalExcludedRoleIds: stale.excludedRoleIds })).status, 409)
+  await selectMember(false)
+  await verify(false)
+  assert.equal((await admin.write(path, 'PUT', { ...await detail(), excludedRoleIds: [] })).status, 200)
+  await verify(true)
+  assert.deepEqual((await detail()).roleIds, ['assistant'])
+})
+
+test('historical case workbook preserves the original parties, date and status after review', {
+  skip: !process.env.LEXDESK_CONFIG_TEST_A,
+}, async () => {
+  const admin = await login('admin', process.env.LEXDESK_CONFIG_TEST_A)
+  const path = '/api/oa/settings/import-batches'
+  const template = await admin.get(path + '/template?casesOnly=true')
+  assert.equal(template.status,200)
+  const xlsx = Buffer.from(await template.arrayBuffer())
+  const values = ['001-旧','历史案件验收','行政','甲公司','乙单位','2018-05-09','纸质档案','待归档','lawyer.b','刑事团队','普通']
+  const stage = async (row) => {
+    const upload = new FormData()
+    upload.append('file',new Blob([fillWorkbook(xlsx,[row])]),'历史案件.xlsx')
+    const res = await admin.write(path + '?casesOnly=true','POST',upload)
+    assert.equal(res.status,200)
+    return res.json()
+  }
+  const invalid = await stage(values.map((value,i) => i === 5 ? '2018-02-30' : value))
+  assert.match(invalid.rows[0].error,/原受案日期/)
+  assert.match((await stage(values.map((value,i) => i === 8 ? '不存在的账号' : value))).rows[0].error,/承办律师/)
+  const batch = await stage(values)
+  assert.equal(batch.rows[0].error,'')
+  const confirmed = await admin.write(path + '/' + batch.id + '/confirm','POST')
+  assert.equal(confirmed.status,200,await confirmed.clone().text())
+  const {rows} = await confirmed.json()
+  const review = await admin.write('/api/oa/settings/commands','POST',{ requestId:randomUUID(),
+    command:{type:'action',id:rows[0].recordId,action:'确认补录',values:{}} })
+  assert.equal(review.status,204,await review.text())
+  const cases = await (await admin.get('/api/oa/cases/pages/cases')).json()
+  const entry = cases.find(r => r.data.caseNo === values[0])
+  assert.deepEqual([entry.title,entry.data.type,entry.data.client,entry.data.opponent,entry.data.approved,entry.date,entry.status],
+    [values[1],values[2],values[3],values[4],values[5],values[5],values[7]])
+  const directory = await (await admin.get('/api/config/people')).json()
+  assert.equal(entry.data.lawyer,directory.people.find(p => p.username === 'lawyer.b').id)
+  assert.equal(entry.team,directory.departments.find(team => team.name === '刑事团队').id)
+  assert.match((await stage(values)).rows[0].error,/已存在/)
 })

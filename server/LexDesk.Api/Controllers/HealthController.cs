@@ -9,6 +9,23 @@ public sealed class HealthController(IReadinessService database) : ControllerBas
     [HttpGet("live")]
     public IActionResult Live() => Ok(new { status = "up" });
 
+    [HttpGet("operations")]
+    [Microsoft.AspNetCore.Authorization.Authorize]
+    public async Task<IActionResult> Operations(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await database.OperationsAsync(ct));
+    }
+
+    [HttpGet("services")]
+    public async Task<IActionResult> Services(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var status=await database.OperationsAsync(ct);
+        return status.WorkerOnline && status.StorageOnline && status.Suspended==0
+            ? Ok(new {status="ready"}) : StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
     [HttpGet("ready")]
     public async Task<IActionResult> Ready(CancellationToken cancellationToken)
     {

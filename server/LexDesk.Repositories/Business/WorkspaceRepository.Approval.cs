@@ -44,6 +44,12 @@ internal sealed partial class WorkspaceRepository
         return null;
     }
 
+    // A returned application normally keeps its release. A team change must resolve
+    // the new team's binding. The task ID and past workflow instances stay intact.
+    private static string PriorBindingTask(JsonNode task) =>
+        task["data"]?["engineAction"]?.ToString()=="提交" && task["data"]?["engineReroute"]?.ToString()=="1"
+            ? "" : task["id"]!.ToString();
+
     private static async Task<SubmissionPlan> ReadPlanAsync(NpgsqlConnection db, Guid firm, JsonNode task,
         JsonNode record, long? release, CancellationToken ct)
     {
@@ -58,7 +64,7 @@ internal sealed partial class WorkspaceRepository
             WHERE r.firm_id=@firm AND r.id=coalesce(@release,wf_submission_release(@firm,@task,@business,@team,@pinned))
             """, db);
         cmd.Parameters.AddWithValue("firm",firm);
-        cmd.Parameters.AddWithValue("task",task["id"]!.ToString());
+        cmd.Parameters.AddWithValue("task",PriorBindingTask(task));
         cmd.Parameters.AddWithValue("team",task["team"]!.ToString());
         cmd.Parameters.AddWithValue("business",(d["routeKey"] ?? d["process"])!.ToString());
         cmd.Parameters.AddWithValue("pinned",d["releaseId"]?.ToString() ?? "");
@@ -68,7 +74,9 @@ internal sealed partial class WorkspaceRepository
         cmd.Parameters.AddWithValue("release",NpgsqlTypes.NpgsqlDbType.Bigint,(object?)release ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
-            throw new ApplicationFault(FaultKind.InvalidInput,"当前流程版本不可用，请刷新后选择已发布的流程");
+            throw new ApplicationFault(FaultKind.InvalidInput,PriorBindingTask(task)==""
+                ? "新归属没有匹配的已发布流程或原表单版本。请检查流程配置或重新发起申请。"
+                : "当前流程版本不可用，请刷新后选择已发布的流程");
         var graph = JsonSerializer.Deserialize<FlowGraph>(reader.GetString(2),ApprovalJson)!;
         var candidates = JsonSerializer.Deserialize<Dictionary<string,ApprovalPerson[]>>(reader.GetString(3),ApprovalJson)!;
         // On submission the worker reads the source row. For historical forecasts prefer the frozen inputs.
@@ -95,7 +103,7 @@ internal sealed partial class WorkspaceRepository
         var outgoing = graph.Edges.ToLookup(e => e.Source);
         var start = graph.Nodes.Single(n => n.Kind == "start");
         IEnumerable<FlowEdge> Exits(FlowNode n) => n.Kind == "condition"
-            ? outgoing[n.Id].Where(e => e.Branch == (graph.Matches(n, amount, category, true) ? "yes" : "no"))
+            ? outgoing[n.Id].Where(e => e.Branch == (graph.Matches(n, amount, n.Field is "letterStage" or "letterDeposit" ? values[n.Field]?.ToString() ?? "" : category, true) ? "yes" : "no"))
             : outgoing[n.Id];
         var normal = new HashSet<string>();
         for (FlowNode? n = start; n != null && normal.Add(n.Id);)

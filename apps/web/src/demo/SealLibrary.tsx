@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { sealCategories } from '../domain/catalog'
 import { allowed } from './model'
 import { useDemo } from './context'
-import { deleteSeal, loadSeals, saveSeal, sealImage, type SealEntry } from './sealLibraryApi'
+import { deleteSeal, loadSeals, saveSeal, sealImage, setOpinionSeal, type SealEntry } from './sealLibraryApi'
 import { DeleteButton } from './DeleteButton'
 import dayjs from 'dayjs'
 
@@ -70,9 +70,13 @@ export default function SealLibrary() {
     return ()=>controller.abort()
   },[live,reload])
   function updated() {setReload(n=>n+1);setEditing(undefined);void message.success('印章已保存')}
-  async function toggle(row:SealEntry) {
+  async function toggle(row:SealEntry, opinion=false) {
     setChanging(row.id)
-    try {await saveSeal(row.id,row.revision,row.name,row.category,!row.enabled);updated()}
+    try {
+      if (opinion) await setOpinionSeal(row)
+      else await saveSeal(row.id,row.revision,row.name,row.category,!row.enabled)
+      updated()
+    }
     catch(e) {void message.error((e as Error).message);setReload(n=>n+1)} finally {setChanging('')}
   }
   if (!live) return <Empty description="请登录律所工作台维护印章"/>
@@ -89,10 +93,15 @@ export default function SealLibrary() {
       pagination={{pageSize:10,hideOnSinglePage:true}} columns={[
         {title:'印章名称',dataIndex:'name',render:(name:string,r)=><Space size={14}><img src={sealImage(r)} alt="" loading="lazy" style={{width:48,height:48,padding:3,objectFit:'contain',background:'white',border:'1px solid #e7ebf1',borderRadius:6}}/>{name}</Space>},
         {title:'印章类别',dataIndex:'category'},
-        {title:'状态',render:(_,r)=><Tag color={r.enabled?'success':'default'}>{r.enabled?'启用':'停用'}</Tag>},
+        {title:'状态',render:(_,r)=><Space wrap><Tag color={r.enabled?'success':'default'}>{r.enabled?'启用':'停用'}</Tag>
+          {r.opinionDefault && <Tag color="blue">意见书用章</Tag>}</Space>},
         {title:'更新时间',render:(_,r)=>dayjs(r.updatedAt).format('YYYY-MM-DD HH:mm')},
         ...(canEdit?[{title:'操作',key:'actions',render:(_:unknown,r:SealEntry)=><Space>
           <Button type="link" size="small" onClick={()=>setEditing(r)}>编辑</Button>
+          {r.enabled && <Popconfirm title={r.opinionDefault?'取消意见书用章？':'指定「'+r.name+'」作为全所合同审查意见书用章？'}
+            description="更换或取消后，使用原章的待审意见书需退补并重新定位。" onConfirm={()=>toggle(r,true)} okText="确认" cancelText="取消">
+            <Button type="link" size="small" loading={changing===r.id}>{r.opinionDefault?'取消指定':'设为意见书用章'}</Button>
+          </Popconfirm>}
           <Popconfirm title={r.enabled?'停用这枚印章？':'重新启用这枚印章？'} onConfirm={()=>toggle(r)} okText="确认" cancelText="取消">
             <Button type="link" size="small" loading={changing===r.id}>{r.enabled?'停用':'启用'}</Button>
           </Popconfirm>

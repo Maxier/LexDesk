@@ -1,6 +1,7 @@
 import { list, processNames, type Data, type Row, type Store } from './catalog'
-import { access, allowed, check, get, insert, requestIntake } from './model'
+import { allowed, check, get, insert, requestIntake, resumableStatus, resumableTask } from './model'
 import { day } from './format'
+import { resolveLaunch } from './formDictionaries'
 
 export type FieldKind = 'text' | 'textarea' | 'number' | 'date' | 'select' | 'amount' | 'category'
 export interface FormField {
@@ -9,11 +10,13 @@ export interface FormField {
   kind: FieldKind
   required: boolean
   options?: string[]
+  dictionaryMultiple?: boolean
 }
 export type FormLayout = Array<string | { columns: { span: number; items: FormLayout }[] }>
 export interface NativeDesign {
   rule: Record<string, unknown>[]
   options: Record<string, unknown>
+  dictionaryBindings?: Record<string,string>
 }
 export type Answers = Record<string, unknown>
 export interface LaunchDefinition {
@@ -37,17 +40,9 @@ export interface Submission {
 
 export function visibleLaunches(s: Store, p: Row) {
   const teams = list(p.data.teams)
-  const all = access(s, p).all
   return (s.launches || []).filter((d) => {
-    if (d.business === '受案') return false
-    const custom = d.business === '自定义申请'
-    const page = custom ? 'launch' : Object.keys(processNames).find((k) => processNames[k] === d.business)
-    return (
-      page &&
-      allowed(s, p, page, '编辑') &&
-      (d.teams.some((t) => !t || teams.includes(t)) || (!custom && all))
-    )
-  })
+    return d.business==='自定义申请' && allowed(s,p,'launch','编辑') && d.teams.some(t=>!t||teams.includes(t))
+  }).map(d => resolveLaunch(s,d))
 }
 
 export type FormInput = { releaseId: string; answers: Answers }
@@ -69,33 +64,18 @@ function formMaterials(answers: Answers) {
   return [...keys].join('、')
 }
 
-export function businessForm(s: Store, kind: string, team: string, row?: Row) {
+export function businessForm(s: Store, kind: string, _team: string, row?: Row) {
   const business = processNames[kind]
   if (!business || kind === 'intake') return undefined
-  const prior =
-    row &&
-    s.rows.find(
-      (t) => t.kind === 'tasks' && t.data.source === row.id && ['草稿', '待补正'].includes(t.status),
-    )
+  const prior = row && resumableTask(s,row)
   if (prior) {
     const saved = JSON.parse(prior.data.snapshot || '{}').applicationForm
     return saved ? (JSON.parse(saved) as Submission).definition : undefined
   }
-  const routes = s.flowRoutes?.filter((r) => r.business === business)
-  const route = routes?.find((r) => r.team && r.team === team) || routes?.find((r) => !r.team)
-  if (!route?.releaseId) return undefined
-  if (
-    !route.team &&
-    s.rows.some(
-      (r) =>
-        r.kind === 'flows' &&
-        r.status === '已发布' &&
-        r.data.process === business &&
-        list(r.data.teams).includes(team),
-    )
-  )
-    return undefined
-  return s.launches?.find((d) => d.releaseId === route.releaseId)
+  // New built-in applications use their dedicated fields exclusively.
+  // Keep the published snapshot on old drafts and returned applications.
+  if (row?.data.applicationForm) return (JSON.parse(row.data.applicationForm) as Submission).definition
+  return undefined
 }
 
 export function bindBusinessAnswers(s: Store, row: Row, input: FormInput | undefined, final: boolean) {
@@ -139,11 +119,12 @@ export function launchApplication(
   let definition: LaunchDefinition | undefined
   if (priorId) {
     check(
-      prior?.kind === 'tasks' && prior.owner === p.id && ['草稿', '待补正'].includes(prior.status),
+      prior?.kind === 'tasks' && prior.owner === p.id && resumableStatus(prior.status),
       '当前申请无法补交',
     )
     source = get(s, prior!.data.source)
-    check(source?.kind === 'applications', '申请单不存在')
+    check(source?.kind === 'applications' && source.owner === p.id &&
+      resumableTask(s,source)?.id === priorId, '当前申请无法补交')
     definition = (JSON.parse(source!.data.snapshot) as Submission).definition
   } else
     definition = visibleLaunches(s, p).find((d) => d.business === '自定义申请' && d.releaseId === release)
@@ -192,6 +173,11 @@ function validateAnswers(definition: LaunchDefinition, values: Answers, final: b
       const value = values[field.key]
       if (final && field.required) check(value != null && value !== '' && !(Array.isArray(value) && !value.length), '请填写' + field.label)
       if (value == null || value === '') continue
+      if (field.dictionaryMultiple !== undefined) {
+        const selected = field.dictionaryMultiple ? value : [value]
+        check(Array.isArray(selected) && selected.every(v => typeof v === 'string' && field.options?.includes(v)),
+          '字典选项已变更，请重新选择' + field.label)
+      }
       if (field.kind === 'amount') {
         amount = String(value)
         check(/^\d{1,12}(\.\d{1,2})?$/.test(amount), '流程金额无效')
