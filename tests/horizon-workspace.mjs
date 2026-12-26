@@ -17,9 +17,21 @@ try {
   }
   const checkWidth = async width => {
     await page.setViewportSize({ width, height: 900 })
-    await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1)
-      .map(a => a.finished.catch(() => {}))))
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page overflow at ' + width)
+    // setViewportSize can return before Grid.useBreakpoint switches the header.
+    // Check the rendered breakpoint, then let ResizeObserver update the table.
+    await page.locator('.workspace-menu-trigger').waitFor({ state: width < 768 ? 'visible' : 'detached' })
+    const measured = await page.evaluate(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      await document.fonts.ready
+      await frame()
+      await Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1)
+        .map(a => a.finished.catch(() => {})))
+      await frame()
+      await frame()
+      return { viewport: innerWidth, content: document.documentElement.scrollWidth }
+    })
+    assert.equal(measured.viewport, width)
+    assert.ok(measured.content <= width, 'page overflow at ' + width + ': ' + measured.content)
   }
   await page.goto(base)
   await page.locator('.hz-login-art').waitFor()
