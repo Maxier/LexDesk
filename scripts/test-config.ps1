@@ -9,6 +9,23 @@ if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActi
     Where-Object { $_.Port -eq 5177 -and $_.Address.ToString() -in @($address,'0.0.0.0','::') }) {
     throw "Test endpoint ${address}:5177 already in use."
 }
+function Test-ApiListener {
+    if ($api.HasExited) { return $false }
+    if ($IsWindows) {
+        return [bool](Get-NetTCPConnection -LocalAddress $address -LocalPort 5177 -State Listen -OwningProcess $api.Id -ErrorAction SilentlyContinue)
+    }
+    # Keep the same owner check on Linux. Never run write tests against another process.
+    $listeners = ss -H -ltnp 'sport = :5177'
+    if ($LASTEXITCODE) { throw 'Cannot inspect the test listener with ss.' }
+    $pattern = '\s' + [regex]::Escape($address) + ':5177\s+.*\bpid=' + $api.Id + ','
+    return [bool]($listeners -match $pattern)
+}
+function Start-TestApi([string]$Label) {
+    $options = @{ FilePath=$sdk; ArgumentList=@($dll,'--urls',$env:LEXDESK_URL)
+        RedirectStandardOutput=".local/$suite-$Label.log"; RedirectStandardError=".local/$suite-$Label-error.log" }
+    if ($IsWindows) { $options.WindowStyle='Hidden' }
+    Start-Process @options -PassThru
+}
 Push-Location (Split-Path $PSScriptRoot -Parent)
 $dbName = 'lexdesk_test_' + [guid]::NewGuid().ToString('N')
 $created = $false
@@ -86,7 +103,7 @@ try {
         if ($LASTEXITCODE) { throw 'Isolated approval service startup failed.' }
     }
     $env:LEXDESK_URL = "http://${address}:5177"
-    $api = Start-Process $sdk -ArgumentList $dll,'--urls',$env:LEXDESK_URL -WindowStyle Hidden -PassThru -RedirectStandardOutput ".local/$suite-test.log" -RedirectStandardError ".local/$suite-test-error.log"
+    $api = Start-TestApi 'test'
     $ready = $false
     for ($i=0; $i -lt 30; $i++) {
         if ($api.HasExited) {throw 'Test API exited.'}
@@ -96,7 +113,7 @@ try {
         } catch {}
         Start-Sleep -Milliseconds 300
     }
-    if (!$ready -or $api.HasExited -or !(Get-NetTCPConnection -LocalAddress $address -LocalPort 5177 -State Listen -OwningProcess $api.Id -ErrorAction SilentlyContinue)) {
+    if (!$ready -or !(Test-ApiListener)) {
         throw 'The isolated test API is not listening on port 5177. Refusing to run against another instance.'
     }
     if ($BrowserExecutable) { $env:LEXDESK_BROWSER = (Resolve-Path -LiteralPath $BrowserExecutable).Path }
@@ -136,10 +153,10 @@ try {
         $api.WaitForExit()
         $env:LEXDESK_EXPECT_DB = 'offline'
         $env:ConnectionStrings__LexDesk = "Host=127.0.0.1;Port=1;Database=$dbName;Username=offline;Timeout=1"
-        $api = Start-Process $sdk -ArgumentList $dll,'--urls',$env:LEXDESK_URL -WindowStyle Hidden -PassThru -RedirectStandardOutput ".local/$suite-offline.log" -RedirectStandardError ".local/$suite-offline-error.log"
+        $api = Start-TestApi 'offline'
         for ($i=0; $i -lt 30; $i++) {
             if ($api.HasExited) { throw 'Offline test API exited.' }
-            if (Get-NetTCPConnection -LocalAddress $address -LocalPort 5177 -State Listen -OwningProcess $api.Id -ErrorAction SilentlyContinue) { break }
+            if (Test-ApiListener) { break }
             Start-Sleep -Milliseconds 300
         }
         if ($i -eq 30) { throw 'Offline test API did not start.' }

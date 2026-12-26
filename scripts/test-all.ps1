@@ -1,13 +1,22 @@
 #requires -Version 7.2
 param(
-    [string]$BrowserExecutable = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-    [switch]$UseBuiltImages
+    [string]$BrowserExecutable,
+    [switch]$UseBuiltImages,
+    [switch]$Quick
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path $PSScriptRoot -Parent
-$browser = (Resolve-Path -LiteralPath $BrowserExecutable).Path
+$npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+$shell = (Get-Process -Id $PID).Path
+if (!$Quick) {
+    if (!$BrowserExecutable) {
+        $BrowserExecutable = if ($IsWindows) { "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" }
+                             else { (Get-Command google-chrome -CommandType Application -ErrorAction Stop).Source }
+    }
+    $browser = (Resolve-Path -LiteralPath $BrowserExecutable).Path
+}
 $report = Join-Path $root ('.local/test-runs/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $results = [Collections.Generic.List[object]]::new()
 
@@ -19,7 +28,7 @@ function Save-StageResult($Name, $Code, $Started, $Ended) {
         if ($line -match '^(?:ℹ|#) (?:skipped|cancelled|todo) (\d+)') { $skipped += [int]$Matches[1] }
         if ($line -match '^Ran (\d+) tests? in ' -and $Code -eq 0) { $passed += [int]$Matches[1] }
     }
-    $hasTests = $Name -notin 'images','web','h5','weixin'
+    $hasTests = $Name -notin 'images','web','h5','weixin','api'
     $success = $Code -eq 0 -and $skipped -eq 0 -and (!$hasTests -or $passed -gt 0)
     $results.Add([pscustomobject]@{
         stage=$Name; success=$success; passed=$passed; skipped=$skipped
@@ -28,7 +37,10 @@ function Save-StageResult($Name, $Code, $Started, $Ended) {
     $results | ConvertTo-Json -AsArray | Set-Content -LiteralPath "$report/results.json"
     if ($success -and !$hasTests) { Write-Host "PASS $Name build" }
     elseif ($success) { Write-Host "PASS $Name ($passed tests)" }
-    else { Write-Warning "FAIL $Name - see $log" }
+    else {
+        Write-Warning "FAIL $Name - see $log"
+        Get-Content -LiteralPath $log -Tail 50 | ForEach-Object { Write-Host "[$Name] $_" }
+    }
 }
 
 function Invoke-TestStage([string]$Name, [scriptblock]$Action) {
@@ -56,21 +68,27 @@ try {
     $env:CHROME_BIN = $browser
     $env:LEXDESK_MOBILE_DIST = Join-Path $root '.local/qa-h5'
     $compose = @('compose','--env-file','.local/postgres.env','-f','infra/compose.yaml')
-    if (!$UseBuiltImages) {
+    if (!$Quick -and !$UseBuiltImages) {
         Invoke-TestStage images { docker @compose build intake-flow form-designer document-converter }
         if (!$results[-1].success) { throw 'Docker build failed.' }
     }
     Invoke-TestStage unit {
         node --test tests/pro-demo.test.mjs tests/single-firm.test.mjs tests/office-calculators.test.mjs tests/dictionaries.test.mjs tests/approval-journey.test.mjs tests/case-timeline.test.mjs apps/mobile/tests/*.test.mjs
     }
-    Invoke-TestStage web { npm.cmd --prefix apps/web run build -- --outDir "$root/.local/qa-web" --emptyOutDir }
+    Invoke-TestStage web { & $npm --prefix apps/web run build -- --outDir "$root/.local/qa-web" --emptyOutDir }
     Invoke-TestStage h5 {
         $env:UNI_OUTPUT_DIR = $env:LEXDESK_MOBILE_DIST
-        npm.cmd --prefix apps/mobile run build:h5
+        & $npm --prefix apps/mobile run build:h5
     }
     Invoke-TestStage weixin {
         $env:UNI_OUTPUT_DIR = Join-Path $root '.local/qa-mp'
-        npm.cmd --prefix apps/mobile run build:mp-weixin
+        & $npm --prefix apps/mobile run build:mp-weixin
+    }
+    if ($Quick) {
+        Invoke-TestStage api { dotnet build server/LexDesk.sln --configuration Release --nologo }
+        if ($results.Count -ne 5 -or $results.success -contains $false) { throw "Preflight failed. See $report/results.json" }
+        Write-Host 'Local preflight passed.'
+        return
     }
     Invoke-TestStage pdf {
         docker @compose run --rm -T --no-deps -v "$root/tests:/qa:ro" -e PYTHONPATH=/app document-converter /usr/bin/python3 /qa/pdf-to-word.test.py -v
@@ -92,14 +110,14 @@ try {
         if ($flags[$name]) { $arguments += $flags[$name] }
         $start = Get-Date
         Write-Host "Running $name"
-        & "$PSHOME/pwsh.exe" @arguments *> "$using:report/$name.log"
+        & $using:shell @arguments *> "$using:report/$name.log"
         [pscustomobject]@{name=$name; code=$LASTEXITCODE; start=$start; end=(Get-Date)}
     } -ThrottleLimit 2 | ForEach-Object {
         Save-StageResult $_.name $_.code $_.start $_.end
     }
     # Keep the mobile stamp burst separate from the other suites using the same converter.
     Invoke-TestStage mobile {
-        & "$PSHOME/pwsh.exe" -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -SharedServicesReady -Mobile -BrowserExecutable $browser
+        & $shell -NoProfile -File "$root/scripts/test-config.ps1" -UseBuiltImages -SharedServicesReady -Mobile -BrowserExecutable $browser
     }
     $results | Format-Table
     if ($results.Count -ne (13 + [int](!$UseBuiltImages)) -or $results.success -contains $false) {
