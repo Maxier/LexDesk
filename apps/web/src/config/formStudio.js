@@ -109,7 +109,7 @@ window.addEventListener('message', async function connect(event) {
         creditObserver.observe(canvas, {childList:true})
       }
       const app = themedApp(() => h(Designer, {
-        ref: editor, height: '100dvh', config: {showSaveBtn:false, showPreviewBtn:false, autoActive:true},
+        ref: editor, height: '100dvh', config: {showSaveBtn:false, showPreviewBtn:false, showAi:false, autoActive:true},
         onActive:revealSelectedField,
         onVnodeMounted:configureCanvasFooter, onVnodeBeforeUnmount:() => creditObserver?.disconnect(),
       }, {

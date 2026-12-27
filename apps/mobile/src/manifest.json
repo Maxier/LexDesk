@@ -8,8 +8,15 @@
   "mp-weixin": {
     "appid": "",
     "darkmode": true,
+    "lazyCodeLoading": "requiredComponents",
     "permission": { "scope.userLocation": { "desc": "用于在地图上选择日程地点" } },
     "requiredPrivateInfos": ["chooseLocation"],
-    "setting": { "urlCheck": true, "es6": true }
+    "setting": {
+      "urlCheck": true,
+      "es6": true,
+      "minified": true,
+      "minifyWXML": true,
+      "minifyWXSS": true
+    }
   }
 }

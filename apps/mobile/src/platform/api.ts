@@ -44,22 +44,82 @@ export class ApiError extends Error {
 }
 
 const cookies = new Map<string, string>()
+const loginPath = '/api/auth/login'
+
+// #ifndef H5
+// Only the server-protected login ticket survives an app restart. Scope it to
+// this server and mirror the cookie's path without persisting the session.
+const loginKey = 'lesdesk.mobile.remembered-login:' + apiBase
+const loginPair = /^LexDesk\.RememberedLogin(?:C\d+)?=[\w.%~+/=-]+$/
+const ticketLifetime = 30 * 24 * 60 * 60 * 1000
+
+function loginCookie(): string {
+  try {
+    const ticket = uni.getStorageSync(loginKey)
+    if (!ticket) return ''
+    if (Number.isFinite(ticket.expires) && ticket.expires > Date.now() &&
+        Array.isArray(ticket.pairs) && ticket.pairs.every((p: unknown) => typeof p === 'string' && loginPair.test(p))) {
+      return ticket.pairs.join('; ')
+    }
+    uni.removeStorageSync(loginKey)
+  } catch { /* Storage can be unavailable. Manual login still works. */ }
+  return ''
+}
+
+function saveLogin(entries: string[]) {
+  const pairs = new Map<string, string>()
+  const now = Date.now()
+  // Some WeChat runtimes expose just name=value. The server still enforces
+  // the ticket's original deadline, even when the cookie attributes are absent.
+  let expires = now + ticketLifetime
+  for (const entry of entries) {
+    const pair = entry.split(';')[0].trim()
+    if (!loginPair.test(pair)) continue
+    const maxAge = /;\s*max-age=(-?\d+)/i.exec(entry)?.[1]
+    const until = /;\s*expires=([^;]+)/i.exec(entry)?.[1]
+    if (maxAge) expires = Math.min(expires, now + Number(maxAge) * 1000)
+    else if (until) expires = Math.min(expires, Date.parse(until))
+    pairs.set(pair.slice(0, pair.indexOf('=')), pair)
+  }
+  if (!pairs.has('LexDesk.RememberedLogin') || !Number.isFinite(expires) || expires <= now) {
+    clearLogin()
+    return
+  }
+  try {
+    uni.setStorageSync(loginKey, { pairs: [...pairs.values()], expires })
+  } catch { clearLogin() }
+}
+// #endif
+
+function clearLogin() {
+  // #ifndef H5
+  try { uni.removeStorageSync(loginKey) } catch { /* Server revocation still applies. */ }
+  // #endif
+}
 
 // The browser manages HttpOnly cookies itself. Mini Program requests need an
 // explicit cookie header, and this session is kept in memory only.
-function headers() {
+function headers(path = '') {
   const result: Record<string, string> = {}
   // #ifndef H5
-  if (cookies.size) result.Cookie = [...cookies.values()].join('; ')
+  const pairs = [...cookies.values()]
+  if (path === loginPath || path === loginPath + '/remembered' || path === loginPath + '/forget') {
+    const ticket = loginCookie()
+    if (ticket) pairs.push(ticket)
+  }
+  if (pairs.length) result.Cookie = pairs.join('; ')
   // #endif
   return result
 }
 
+// #ifndef H5
 function captureCookies(values: string[] = [], responseHeaders: Record<string, unknown> = {}) {
-  const fallback = Object.entries(responseHeaders).find(([name]) => name.toLowerCase() === 'set-cookie')?.[1]
-  const entries = values.length ? values : typeof fallback === 'string' ? fallback.split(/,(?=\s*[^,;=]+=[^;,]*)/) : Array.isArray(fallback) ? fallback : []
+  const fallback = Object.entries(responseHeaders ?? {}).find(([name]) => name.toLowerCase() === 'set-cookie')?.[1]
+  // Some clients expose only name/value pairs in cookies and expiry in the
+  // response header. A comma in an Expires date is not a cookie separator.
+  const entries = [...(values ?? []), ...(Array.isArray(fallback) ? fallback : [fallback])]
+    .flatMap(value => typeof value === 'string' ? value.split(/,(?=\s*[^,;=\s]+=)/) : [])
   for (const entry of entries) {
-    if (typeof entry !== 'string') continue
     const pair = entry.split(';')[0].trim()
     const equals = pair.indexOf('=')
     const name = pair.slice(0, equals)
@@ -67,7 +127,9 @@ function captureCookies(values: string[] = [], responseHeaders: Record<string, u
     if (pair.length === equals + 1 || /;\s*max-age=0\b/i.test(entry)) cookies.delete(name)
     else cookies.set(name, pair)
   }
+  return entries
 }
+// #endif
 
 export function clearSession() {
   cookies.clear()
@@ -80,12 +142,17 @@ function request<T>(path: string, method: 'GET' | 'POST' = 'GET', data?: object,
       method,
       data,
       timeout: path.endsWith('/stamp') || path.endsWith('/opinions/preview') || path.endsWith('/approval/commands') ? 90000 : 20000,
-      header: { ...headers(), ...(token ? { 'X-CSRF-TOKEN': token } : {}) },
+      header: { ...headers(path), ...(token ? { 'X-CSRF-TOKEN': token } : {}) },
       success(response) {
+        const ok = response.statusCode >= 200 && response.statusCode < 300
         // #ifndef H5
-        captureCookies(response.cookies, response.header)
+        const entries = captureCookies(response.cookies, response.header)
+        if (ok && path === loginPath) {
+          const options = data as { rememberPassword: boolean; useRememberedPassword: boolean }
+          if (!options.useRememberedPassword) saveLogin(options.rememberPassword ? entries : [])
+        }
         // #endif
-        if (response.statusCode >= 200 && response.statusCode < 300) resolve(response.data as T)
+        if (ok) resolve(response.data as T)
         else reject(new ApiError(response.statusCode, response.data && typeof response.data === 'object' ? response.data as ErrorBody : {}))
       },
       fail() { reject(new Error('无法连接服务，请确认网络后重试')) },
@@ -124,6 +191,7 @@ export const previewOpinion = (source:string,page:number,record?:string) =>
   post<OpinionPreview>('/api/oa/letters/opinions/preview',{source,page,record})
 export async function changePassword(currentPassword:string,newPassword:string) {
   await post('/api/auth/password',{currentPassword,newPassword})
+  clearLogin()
   clearSession()
 }
 export const reminderChannels = () => request<{wechatTemplate:string;app:boolean}>('/api/mobile/reminders')
@@ -157,12 +225,39 @@ export const getPuzzle = (username: string) => post<Puzzle>('/api/auth/puzzle', 
 export const verifyPuzzle = (username: string, challengeId: string, x: number) =>
   post<{ puzzleTicket: string }>('/api/auth/puzzle/verify', { username, challengeId, x })
 
-export async function login(username: string, password: string, puzzleTicket?: string) {
-  await post('/api/auth/login', { username, password, puzzleTicket })
+export async function rememberedLogin(): Promise<string> {
+  // #ifndef H5
+  const ticket = loginCookie()
+  if (!ticket) return ''
+  // #endif
+  const saved = await request<{ username?: string | null }>(loginPath + '/remembered')
+  // #ifndef H5
+  if (ticket !== loginCookie()) return ''
+  if (!saved.username) clearLogin()
+  // #endif
+  return saved.username ?? ''
+}
+
+export async function forgetLogin() {
+  await post(loginPath + '/forget', {})
+  clearLogin()
+}
+
+export async function login(username: string, password: string, puzzleTicket?: string,
+  rememberPassword = false, useRememberedPassword = false) {
+  try {
+    await post(loginPath, {
+      username, ...(useRememberedPassword ? {} : { password }), puzzleTicket, rememberPassword, useRememberedPassword,
+    })
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.detail.code === 'remembered_expired') clearLogin()
+    throw cause
+  }
 }
 
 export async function logout(allDevices=false) {
   await post(allDevices?'/api/auth/logout?allDevices=true':'/api/auth/logout', {})
+  if (allDevices) clearLogin()
   clearSession()
 }
 

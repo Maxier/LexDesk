@@ -1,7 +1,6 @@
 import type { Row } from '../../web/src/domain/catalog'
 import { occursOn } from './office'
 
-export const glyph = (key: string) => '/static/oa/' + key + '.png'
 export const officeGlyph = (key: string) => '/static/office/' + (key === 'seals' ? 'launch' : key === 'opinions' ? 'projects' : key) + '.png'
 export const shortDay = (date: string) => Number(date.slice(5, 7)) + '月' + Number(date.slice(8, 10)) + '日'
 export const caseTitle = (r: Row) => r.data.secret === '密案' ? '保密案件' : r.title

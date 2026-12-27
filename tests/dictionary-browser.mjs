@@ -84,6 +84,12 @@ try {
       assert.equal(draftRequests,1)
       assert.equal(await button('填写预览').isDisabled(),true)
     } finally { releasePalette() }
+    const tools=studio.locator('._fc-l-menu')
+    await tools.locator('.icon-menu').waitFor()
+    assert.equal(await tools.locator('.icon-ai').count(),0,'表单设计器不应显示 AI 入口')
+    await tools.locator('.icon-script').click()
+    await studio.getByText('渲染规则',{exact:true}).first().waitFor()
+    await tools.locator('.icon-menu').click()
     await button('绑定字典').click()
     await page.getByRole('combobox',{name:'费用类型关联字典'}).click()
     await page.getByText('费用类别 · expenses.type',{exact:true}).click()

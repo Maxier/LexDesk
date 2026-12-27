@@ -52,6 +52,11 @@ export function useWorkspace() {
   const loginStatus = ref('')
   const username = ref('')
   const password = ref('')
+  const passwordMode = ref<'manual' | 'save' | 'saved'>('manual')
+  const rememberPassword = computed(() => passwordMode.value !== 'manual')
+  const savedUsername = ref('')
+  const usingSaved = computed(() => passwordMode.value === 'saved' && !!savedUsername.value &&
+    username.value.trim() === savedUsername.value && !password.value)
   const puzzle = shallowRef<api.Puzzle | null>(null)
   const puzzleX = ref(0)
   const note = ref('')
@@ -211,6 +216,59 @@ export function useWorkspace() {
     else go('home')
   }
 
+  async function restoreLogin() {
+    // A remembered login still requires the user to tap Login.
+    startup.value = true
+    savedUsername.value = ''
+    passwordMode.value = 'manual'
+    password.value = ''
+    resetPuzzle()
+    try {
+      const saved = await api.rememberedLogin()
+      if (saved) {
+        username.value = savedUsername.value = saved
+        passwordMode.value = 'saved'
+      }
+    } catch {
+      // Lookup is optional. Keep manual login available if it fails.
+    } finally { startup.value = false }
+  }
+
+  function updateUsername(value: string) {
+    if (username.value.trim() !== value.trim()) {
+      if (passwordMode.value === 'saved') passwordMode.value = 'manual'
+      resetPuzzle()
+      loginError.value = ''
+    }
+    username.value = value
+  }
+
+  function updatePassword(value: string) {
+    if (passwordMode.value === 'saved') passwordMode.value = 'save'
+    password.value = value
+    loginError.value = ''
+  }
+
+  async function toggleRemember() {
+    if (processing.value) return
+    loginError.value = ''
+    if (!rememberPassword.value) {
+      passwordMode.value = 'save'
+      return
+    }
+    if (savedUsername.value) {
+      processing.value = true
+      try {
+        await api.forgetLogin()
+        savedUsername.value = ''
+      } catch {
+        loginError.value = '清除已记住的密码失败，请重试。'
+        return
+      } finally { processing.value = false }
+    }
+    passwordMode.value = 'manual'
+  }
+
   function endSession() {
     api.clearSession()
     me.value = null
@@ -223,6 +281,8 @@ export function useWorkspace() {
     note.value = ''
     uploadState.value = null
     go('home')
+    username.value = ''
+    return restoreLogin()
   }
 
   async function refresh() {
@@ -264,7 +324,8 @@ export function useWorkspace() {
       await refresh()
       me.value = profile
     } catch (cause) {
-      if (!(cause instanceof api.ApiError && cause.status === 401)) loginError.value = (cause as Error).message
+      if (cause instanceof api.ApiError && cause.status === 401) await restoreLogin()
+      else loginError.value = (cause as Error).message
     } finally { startup.value = false }
   }
 
@@ -291,7 +352,7 @@ export function useWorkspace() {
     if (processing.value) return
     loginError.value = ''
     const name = username.value.trim()
-    if (!name || !password.value) {
+    if (!name || (!password.value && !usingSaved.value)) {
       loginError.value = '请输入账号和密码'
       return
     }
@@ -308,21 +369,28 @@ export function useWorkspace() {
         if (!ticket) throw new Error('验证未完成，请重新登录')
       }
       loginStatus.value = ticket ? '验证通过，正在登录…' : '正在登录…'
-      await api.login(name, password.value, ticket)
+      await api.login(name, password.value, ticket, rememberPassword.value, usingSaved.value)
+      password.value = ''
+      resetPuzzle()
       const profile = await api.profile()
       await refresh()
       me.value = profile
-      password.value = ''
-      resetPuzzle()
     } catch (cause) {
+      const expired = cause instanceof api.ApiError && cause.detail.code === 'remembered_expired'
+      if (expired) {
+        savedUsername.value = ''
+        passwordMode.value = 'manual'
+        loginError.value = '登录凭据已失效，请重新输入密码。'
+        resetPuzzle()
+      }
       if (cause instanceof api.ApiError && (cause.detail.code?.startsWith('puzzle_') || cause.detail.puzzleRequired)) {
-        loginError.value = cause.status === 401 ? '账号或密码错误，请检查后重新拼图'
+        if (!expired) loginError.value = cause.status === 401 ? '账号或密码错误，请检查后重新拼图'
           : cause.detail.code === 'puzzle_invalid' ? '拼图未对齐或已过期，请重新拖动' : ''
         try { await newPuzzle() } catch (failure) {
           resetPuzzle()
           loginError.value = (failure as Error).message
         }
-      } else {
+      } else if (!expired) {
         if (puzzle.value) resetPuzzle()
         loginError.value = cause instanceof api.ApiError && cause.status === 401
           ? '账号或密码错误' : cause instanceof api.ApiError && cause.status === 429
@@ -336,7 +404,7 @@ export function useWorkspace() {
     processing.value = true
     try {
       await api.logout(allDevices)
-      endSession()
+      await endSession()
       loginError.value = ''
     } catch (cause) { showError(cause) } finally { processing.value = false }
   }
@@ -501,8 +569,9 @@ export function useWorkspace() {
     selected, selectedPage, showRecords, nodeKey, source, form, currentFields, actions, correctable, correctionNote, settlement, conflictReview, archiveItems,
     fields, attachments, attachmentLabels, related, caseApprovals, todo, initiated, cases, messages, corrections, unread,
     available, baseList, filters, results, loading, startup, processing, error, loginError, loginStatus, username, password, puzzle,
+    rememberPassword, usingSaved, toggleRemember, updateUsername, updatePassword,
     puzzleX, note, decision, archiveTicks, action, edit, extension, uploadState,
-    rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, resetPuzzle, signIn,
+    rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, signIn,
     signOut, endSession, pickAction, submitAction, beginCorrection, resubmit, readMessage, preview, transfer, attach,
     unattach, list,
   }

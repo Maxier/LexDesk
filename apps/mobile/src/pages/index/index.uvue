@@ -14,7 +14,7 @@ import { deadlineGroup, deadlineGroups, byDeadline } from '../../../../web/src/d
 import { personalIntakeLabel } from '../../../../web/src/domain/intakeForm'
 import { businessIcons, caseNumber, type Receipt } from '../../universe'
 import { launches, officeEntries, records, rowMatches } from '../../office'
-import { appointments, caseTitle, glyph, shiftDay, shortDay, weekOf } from '../../desk'
+import { appointments, caseTitle, shiftDay, shortDay, weekOf } from '../../desk'
 import { allowed, label, of } from '../../../../web/src/domain/model'
 import { approvalInfo, appointmentDate, nextEvents } from '../../compact'
 import CalendarDesk from './CalendarDesk.uvue'
@@ -44,7 +44,8 @@ const {
   fields, attachments, attachmentLabels, related, caseApprovals, todo, initiated, cases, corrections, unread,
   available, filters, results, startup, processing, error, loginError, loginStatus, username, password, puzzle,
   puzzleX, note, decision, archiveTicks, action, edit, extension, uploadState,
-  rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, resetPuzzle, signIn,
+  rowType, isUnread, go, filterApprovals, openRow, back, reload, start, reloadPuzzle, signIn,
+  rememberPassword, usingSaved, toggleRemember, updateUsername, updatePassword,
   signOut, endSession, pickAction, submitAction, beginCorrection, resubmit, readMessage, preview, transfer, attach,
   unattach, list, loading, syncFromPush,
 } = useWorkspace()
@@ -200,9 +201,16 @@ const dueGroup = (r:Row) => deadlineGroup(r.data.due,today.value,nowTime.value)
 const globalQuery = ref('')
 const officeOrigin = ref<Screen>('home'), secondaryOrigin=ref<Screen>('account')
 const officeRow=ref(''),officeEdit=ref(''),officePage=ref('')
-const passwordVisible = ref(false), remembered = ref(false)
-const localAccountKey='lesdesk.mobile.remembered-account'
-try { username.value=uni.getStorageSync(localAccountKey) || '';remembered.value=!!username.value } catch {}
+const passwordVisible = ref(false)
+// Offer the old account once. Saving a password needs a new, explicit opt-in.
+try {
+  const legacyKey = 'lesdesk.mobile.remembered-account'
+  const account = uni.getStorageSync(legacyKey)
+  if (typeof account === 'string' && account) {
+    username.value = account
+    uni.removeStorageSync(legacyKey)
+  }
+} catch {}
 const puzzleThumbSize = 28
 function movePuzzle(x: number, released = false) {
   if (!puzzle.value || processing.value || !Number.isFinite(x)) return
@@ -232,15 +240,10 @@ function cancelPuzzleDrag() {
   puzzleDrag = null
 }
 // #endif
-async function login(){
-  await signIn()
-  if(me.value){
-    passwordVisible.value=false
-    if(remembered.value)uni.setStorageSync(localAccountKey,username.value.trim())
-    else uni.removeStorageSync(localAccountKey)
-  }
+function login(){
+  passwordVisible.value = false
+  return signIn()
 }
-function remember(){remembered.value=!remembered.value;if(!remembered.value)uni.removeStorageSync(localAccountKey)}
 function accountHelp(){uni.showModal({title:'找回账号或密码',content:'请联系本所账号管理员核验身份并重置密码。',showCancel:false})}
 function canEdit(page:string){return !!(store.value && person.value && allowed(store.value,person.value,page,'编辑'))}
 const businessList=computed(()=>[
@@ -588,10 +591,6 @@ function openTarget(row: Row) {
   openRow(row, page)
 }
 
-function icon(key: string, active = false) {
-  return '/static/icons/' + key + (active ? '-active' : '') + '.png'
-}
-
 function inputValue(event: { detail: { value: string | number } }) {
   return String(event.detail.value)
 }
@@ -619,14 +618,6 @@ function stateTone(status: string) {
   if (['待补正', '已拒绝', '逾期'].includes(status)) return 'warning'
   if (['已通过', '已办结', '已归档', '已立案'].includes(status)) return 'success'
   return 'neutral'
-}
-
-function updateUsername(value: string) {
-  if (username.value.trim() !== value.trim()) {
-    resetPuzzle()
-    loginError.value = ''
-  }
-  username.value = value
 }
 
 function valueLabel(value: unknown) {
@@ -660,10 +651,10 @@ onMounted(start)
         <text class="hero-title">LesDesk</text><text class="hero-sub">使用律所账号登录</text>
       </view>
       <view class="login-body oa-card"><text class="login-title">账号登录</text>
-        <view class="credential"><image class="small-glyph" :src="glyph('user-round')"/><input class="field-input" :disabled="processing" :value="username" aria-label="账号" placeholder-class="hint-text" placeholder="请输入律所账号" maxlength="128" @input="updateUsername(inputValue($event))"/></view>
-        <view class="credential"><image class="small-glyph" :src="glyph('lock-keyhole')"/><input class="field-input" :disabled="processing" v-model="password" aria-label="密码" :password="!passwordVisible" placeholder-class="hint-text" placeholder="密码" maxlength="1024" confirm-type="go" @confirm="login"/>
-          <button class="icon-button" :aria-label="passwordVisible?'隐藏密码':'显示密码'" @tap="passwordVisible=!passwordVisible"><image class="small-glyph" :src="glyph(passwordVisible?'eye-off':'eye')"/></button></view>
-        <view class="oa-row login-options"><button class="quiet oa-row" @tap="remember"><view :class="remembered?'remember-box checked':'remember-box'">{{ remembered?'✓':'' }}</view><text>记住账号</text></button>
+        <view class="credential"><image class="small-glyph" src="/static/oa/user-round.png"/><input class="field-input" :disabled="processing" :value="username" aria-label="账号" placeholder-class="hint-text" placeholder="请输入律所账号" maxlength="128" @input="updateUsername(inputValue($event))"/></view>
+        <view class="credential"><image class="small-glyph" src="/static/oa/lock-keyhole.png"/><input class="field-input" :disabled="processing" :value="password" @input="updatePassword(inputValue($event))" aria-label="密码" :password="!passwordVisible" placeholder-class="hint-text" :placeholder="usingSaved?'••••••••':'密码'" maxlength="1024" confirm-type="go" @confirm="login"/>
+          <button v-if="!usingSaved" class="icon-button" :aria-label="passwordVisible?'隐藏密码':'显示密码'" @tap="passwordVisible=!passwordVisible"><image class="small-glyph" :src="passwordVisible?'/static/oa/eye-off.png':'/static/oa/eye.png'"/></button></view>
+        <view class="oa-row login-options"><button class="quiet oa-row" role="checkbox" :aria-checked="rememberPassword" aria-label="记住密码" :disabled="processing" @tap="toggleRemember"><view :class="rememberPassword?'remember-box checked':'remember-box'" aria-hidden="true">{{ rememberPassword?'✓':'' }}</view><text>记住密码</text></button>
           <button class="quiet gold" @tap="accountHelp">忘记密码？</button></view>
         <view v-if="puzzle" class="puzzle">
           <view class="section-head">
@@ -692,7 +683,7 @@ onMounted(start)
         <button v-if="androidPackage" class="link" @tap="serverSettings">服务器地址</button>
         <!-- #endif -->
       </view>
-      <view class="login-safety oa-row"><image class="small-glyph" :src="glyph('shield-check')"/><text>请在受信任的设备上登录律所账号</text></view>
+      <view class="login-safety oa-row"><image class="small-glyph" src="/static/oa/shield-check.png"/><text>仅在个人设备上记住密码，有效期 30 天</text></view>
     </view>
 
     <view v-else :class="['app-shell',moreOpen||receipt?'screen-panel':'screen-'+screen,{'from-path':timelineDetail,'desk-screen':deskScreen}]"
@@ -999,7 +990,7 @@ onMounted(start)
             <view class="rows">
               <button v-for="record in caseApprovals" :key="record.id" class="record-row" @tap="openTarget(record)">
                 <view class="row-copy"><text class="row-title">{{ record.title }}</text><text class="row-meta">{{ record.status==='审批中' ? approvalCaption(record) : record.status }}</text></view>
-                <image class="chevron" :src="icon('forward')" mode="aspectFit" />
+                <image class="chevron" src="/static/icons/forward.png" mode="aspectFit" />
               </button>
             </view>
           </view>
