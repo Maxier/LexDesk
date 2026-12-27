@@ -142,6 +142,21 @@ internal sealed partial class WorkspaceRepository(NpgsqlDataSource source, IFile
             await tx.CommitAsync(ct);
             return true;
         }
+        if (countersignTask is not null)
+        {
+            // Waiting signers need only the current task state. Avoid rebuilding
+            // the firm's workspace under the shared task's lock on every retry.
+            await using var pending = new NpgsqlCommand("""
+                SELECT 1 FROM oa_approval_task t
+                JOIN wf_intake_instance i ON (i.firm_id,i.task_id)=(t.firm_id,t.id)
+                WHERE t.firm_id=@firm AND t.id=@task AND t.status='流转中'
+                  AND i.ended_at IS NULL AND i.current_task=@pinned
+                """, db);
+            pending.Parameters.AddWithValue("firm", firm);
+            pending.Parameters.AddWithValue("task", m.Command!.Id!);
+            pending.Parameters.AddWithValue("pinned", countersignTask);
+            if (await pending.ExecuteScalarAsync(ct) is not null) return null;
+        }
         var snapshot = await Read(db, firm, ct, kinds:CommandKinds(m));
         var previous = snapshot.Store["rows"]!.AsArray().ToDictionary(n => n!["id"]!.GetValue<string>(), n => n!);
         if (countersignTask is not null)

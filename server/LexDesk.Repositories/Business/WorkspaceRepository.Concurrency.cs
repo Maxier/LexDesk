@@ -7,6 +7,9 @@ namespace LexDesk.Repositories.Business;
 internal sealed partial class WorkspaceRepository
 {
     private static readonly string[] DirectoryKinds = ["people","departments","roles","rules","flows","dictionaries"];
+    // All signers queue on one task. Leave headroom for the last signer and
+    // workflow confirmation within the Android client's 60s read timeout.
+    private static readonly TimeSpan CountersignWait = TimeSpan.FromSeconds(45);
 
     // A countersignature shares one engine task with the other signers. Pin it
     // before waiting so a delayed approval cannot advance a later node.
@@ -50,7 +53,7 @@ internal sealed partial class WorkspaceRepository
             }
             // The previous signature is still being projected by the workflow
             // worker. The transaction and all advisory locks have been released.
-            if (start.Elapsed >= TimeSpan.FromSeconds(15))
+            if (start.Elapsed >= CountersignWait)
                 throw new ApplicationFault(FaultKind.Conflict,"会签仍在处理中，请刷新后重试");
             await Task.Delay(Random.Shared.Next(60,150),ct);
         }
